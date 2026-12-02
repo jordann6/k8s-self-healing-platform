@@ -9,90 +9,16 @@
 #               3389; this one revokes 0.0.0.0/0 and ::/0 on any port, and
 #               refuses any group without the lab tag.
 #
-# One Config recorder per account and region. The lab account had none when
-# this was written (the landing zone records in its security account), so the
-# lab owns one, records security groups only, and removes it on destroy.
-# `make eks-plan` fails early if another recorder appears (scripts/eks-preflight.sh).
-
-resource "aws_iam_role" "config" {
-  name = "${local.name}-config"
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "config.amazonaws.com" }
-      Action    = "sts:AssumeRole"
-      Condition = { StringEquals = { "aws:SourceAccount" = local.account_id } }
-    }]
-  })
-}
-
-resource "aws_iam_role_policy_attachment" "config" {
-  role       = aws_iam_role.config.name
-  policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWS_ConfigRole"
-}
-
-resource "aws_iam_role_policy" "config_delivery" {
-  name = "deliver-to-lab-bucket"
-  role = aws_iam_role.config.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid      = "WriteSnapshotsAndHistory"
-        Effect   = "Allow"
-        Action   = ["s3:PutObject", "s3:GetBucketAcl"]
-        Resource = [module.config_bucket.s3_bucket_arn, "${module.config_bucket.s3_bucket_arn}/*"]
-      },
-      {
-        Sid      = "EncryptDeliveries"
-        Effect   = "Allow"
-        Action   = ["kms:GenerateDataKey", "kms:Decrypt"]
-        Resource = aws_kms_key.data.arn
-      },
-    ]
-  })
-}
-
-module "config_bucket" {
-  source = "./modules/lab-bucket"
-
-  name        = "${local.name}-config-${local.account_id}"
-  kms_key_arn = aws_kms_key.data.arn
-  purpose     = "AWS Config delivery for the lab recorder"
-}
-
-resource "aws_config_configuration_recorder" "this" {
-  #checkov:skip=CKV2_AWS_48:Scoped to security groups on purpose: the lab needs one rule, and the organization records everything in its security account.
-  name     = "${local.name}-recorder"
-  role_arn = aws_iam_role.config.arn
-
-  recording_group {
-    all_supported                 = false
-    include_global_resource_types = false
-    resource_types                = ["AWS::EC2::SecurityGroup"]
-  }
-
-  recording_mode {
-    recording_frequency = "CONTINUOUS"
-  }
-}
-
-resource "aws_config_delivery_channel" "this" {
-  name           = "${local.name}-delivery"
-  s3_bucket_name = module.config_bucket.s3_bucket_id
-  s3_kms_key_arn = aws_kms_key.data.arn
-
-  depends_on = [aws_config_configuration_recorder.this, aws_iam_role_policy.config_delivery]
-}
-
-resource "aws_config_configuration_recorder_status" "this" {
-  #checkov:skip=CKV2_AWS_45:Same scoping as the recorder above: security groups only.
-  name       = aws_config_configuration_recorder.this.name
-  is_enabled = true
-
-  depends_on = [aws_config_delivery_channel.this]
-}
+# The rule evaluates on the account's own Config recorder, which the landing
+# zone owns. Since 2026-11-20 every member account has a standing org recorder,
+# lz-config-recorder, deployed by StackSet and recording AWS::EC2::SecurityGroup
+# among other types. AWS allows one recorder per region, so the lab no longer
+# creates a recorder, delivery channel, delivery role or bucket of its own; it
+# adds only this rule and its remediation (ADR-0006, addendum 2026-12-02).
+# scripts/eks-preflight.sh fails early unless that recorder is recording and
+# covers security groups. The org SCP's Config delete deny exempts
+# OrganizationAccountAccessRole, the role this provider assumes, so the rule
+# is removed on destroy.
 
 # No authorizedTcpPorts: any inbound rule from 0.0.0.0/0 or ::/0 is
 # non-compliant. Scoped by tag so the rule (and with it the automatic
@@ -108,13 +34,11 @@ resource "aws_config_config_rule" "sg_open" {
 
   # Tag only: Config rejects a scope that names both resource types and a tag
   # (found on the first apply). The managed rule only evaluates security
-  # groups, and the recorder only records them.
+  # groups, and the landing zone recorder records them.
   scope {
     tag_key   = "selfheal.lab/managed"
     tag_value = "true"
   }
-
-  depends_on = [aws_config_configuration_recorder_status.this]
 }
 
 resource "aws_ssm_document" "revoke_public_ingress" {

@@ -137,3 +137,33 @@ opt-in variable, off by default.
   before the first run (ADR-0003).
 - The R2 fallback that forwards findings from the administrator account is
   built but off; the first session records which path delivers.
+
+## Addendum 2026-12-02, the lab's rule runs on the landing zone's Config recorder
+
+Status: ACCEPTED 2026-12-02 by Jordan. Found by `make eks-preflight` at the start of the M1 EKS
+session, before any plan.
+
+Facts, read from the prod member account and the organization on 2026-12-02.
+- The AWS landing zone (Step 5, 2026-11-20) deploys a standing recorder, `lz-config-recorder`, to
+  every member account by StackSet. In this account it is recording, and its resource types
+  include `AWS::EC2::SecurityGroup`, the only type row S4's managed rule evaluates.
+- The same day a break-glass cleanup deleted the lab's own recorder, delivery channel and rule.
+  Terraform state still listed them, so a plan would have tried to create a second recorder,
+  which AWS does not allow in one region.
+- The root SCP `deny-disable-detective` now exempts `OrganizationAccountAccessRole` from its
+  Config delete and stop actions (statement `DenyDisablingConfig`). The lab's provider assumes
+  that role.
+
+Decision.
+1. The lab creates no recorder, delivery channel, delivery role or delivery bucket. It adds
+   only the S4 rule and its remediation, which evaluate on the landing zone's recorder.
+2. The four Config resources that no longer exist are removed from state
+   (`terraform state rm`). The old delivery bucket and role still exist, are still in state, and
+   are deleted by the next apply.
+3. `eks-preflight` requires `lz-config-recorder` to be recording and to cover security groups.
+4. Nothing of the lab's is kept at teardown. `eks-verify-gone` checks the lab's recorder,
+   channel, rule and every `selfheal-` bucket as "gone", and only notes that the landing zone's
+   recorder still records. The `keep.tfplan` step in the runbook is gone.
+
+This replaces the "Kept" paragraph above. The lab no longer owns any Config recording, so S4
+depends on the landing zone, which is how a real workload account would run.

@@ -365,3 +365,54 @@ Alertmanager read alone. Alertmanager was restored and the hardened route reload
 before `make down`.
 
 Not shown. Any cloud. Each cloud session follows the addendum above and is approved on its own.
+
+## Addendum 2026-12-02, EKS result
+
+No threshold was changed. `eks-m1-run1` passed on the first run, on the cloud contract above
+(in-pod reads, M1 values layered on the EKS platform, M1 pods on the system nodes). One fix
+landed before the plan and is not M1's own. The AWS landing zone's standing Config recorder
+blocked the lab's, so row S4 now uses it (ADR-0006 addendum 2026-12-02).
+
+Live checks before the run.
+
+| Check | Result |
+|---|---|
+| M1-L1 Grafana up from the M1 Secret | rolled out, `m1-grafana-admin` present |
+| M1-L2 dashboard loaded by the sidecar | `Writing /tmp/dashboards/m1-availability.json` |
+| M1-L3 Alertmanager selector | `selfheal.lab/m1: "true"`, nodeSelector includes `selfheal.lab/nodes: system` |
+| M1-L4 in-pod reach | 200 from Prometheus, Alertmanager and Grafana |
+| M1-L5 pods on system nodes | receiver and both web pods on the two system nodes, image `selfheal/o1` from ECR |
+| M1-L6 Prometheus memory, kubelet on | 319Mi against the 900Mi limit |
+
+Remote write to AMP logged no 403.
+
+| | Baseline | Hardened |
+|---|---|---|
+| Verdict | impact | healed |
+| Pod unready after the fault (as read by the runner) | 8.4 s | 8.5 s |
+| Alert firing after the fault | 78.1 s | 79.4 s |
+| Alertmanager received it | yes | yes |
+| Route loaded in Alertmanager | no | yes |
+| Page delivered | none in 150 s | 79.4 s recorded, 81.5 s from the pod logs (bound 120 s) |
+| Dashboard | found, 5 panels, none empty | found, 5 panels, none empty |
+| Resolved notification | none | 29.6 s after the restore |
+| Loop passes, mean and max period | 35, 4.2 s and 9.2 s | 14, 5.5 s and 6.5 s |
+| Failed in-pod reads | 0 | 0 |
+
+Timeline from the pod logs (hardened). Fault at 07:43:03.40, the alert due to fire at 07:44:19.86
+(the page's `startsAt`, which is the pending start plus `for`), the page at the receiver at
+07:44:24.88, 81.5 s after the fault. Here Alertmanager received the alert at the `for` boundary, so
+the 5 s `groupWait` applied, unlike kind run2.
+
+Measurement weakness found, verdict unaffected. `page_s` is stamped at the start of the loop pass,
+before the receiver log is read, so it can be earlier than the true delivery by up to one pass. On
+kind a pass is about 2.5 s. On EKS a pass ran up to 9.2 s, because each kubectl call and exec
+crosses the managed API server. This run recorded 79.4 s for a true 81.5 s, far inside the bound.
+A page that truly arrived just after 120 s could be recorded inside it, so the page time should
+come from the receiver's own log timestamp before the AKS and GKE sessions. Unready is read the
+same way, which is why it shows 8.5 s here against about 2.7 s on kind.
+
+Negative proof, `eks-m1-neg1`. The Alertmanager CR was set to `spec.replicas: 0`. Both profiles
+reported `error` ("telemetry not ready: alertmanager_ready"), and the run exited non-zero. The
+in-pod exec succeeded and Prometheus and Grafana read ready, so the error is the Alertmanager
+read alone. Alertmanager was restored and the hardened route reloaded within 5 s.
