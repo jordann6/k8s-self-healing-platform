@@ -192,6 +192,12 @@ THRESHOLDS["gke"] = {
     "A4": {"recover_s": 600, "error_rate": 0.01},
 }
 
+# Row M1 on EKS, AKS and GKE (ADR-0028 cloud addendum, decision c). Unchanged from kind: the page
+# path is in-cluster Prometheus to in-cluster Alertmanager to an in-cluster webhook, so no cloud
+# service latency applies. Fixed before any cloud run.
+for _cloud in ("eks", "aks", "gke"):
+    THRESHOLDS[_cloud]["M1"] = dict(THRESHOLDS["kind"]["M1"])
+
 # Minimum share of the expected prober samples a window must hold to be judged.
 MIN_SAMPLE_SHARE = 0.8
 # Must match run.py: more than this share of failures in 10s stops an injection.

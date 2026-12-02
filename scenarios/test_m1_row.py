@@ -168,6 +168,18 @@ class Helpers(unittest.TestCase):
         self.assertGreater(m1_row.HARDENED_WAIT_S, T["page_s"])
         self.assertEqual(T, {"page_s": 120, "baseline_wait_s": 150, "dashboard_panels_min": 5})
 
+    def test_cloud_thresholds_equal_kind(self):
+        # ADR-0028 cloud addendum, decision c: nothing in the page path leaves the cluster.
+        for cloud in ("eks", "aks", "gke"):
+            self.assertEqual(judge.THRESHOLDS[cloud]["M1"], T, cloud)
+            self.assertIsNot(judge.THRESHOLDS[cloud]["M1"], T, cloud)
+
+    def test_cloud_m1_judges_without_a_key_error(self):
+        for cloud in ("eks", "aks", "gke"):
+            b = judge.verdict("M1", "baseline", baseline(), None, target=cloud)
+            h = judge.verdict("M1", "hardened", hardened(), b["status"], target=cloud)
+            self.assertEqual((b["status"], h["status"]), ("impact", "healed"), cloud)
+
 
 class FakeH:
     """Stands in for run.py's helper module: k() returns what the test sets, or raises."""

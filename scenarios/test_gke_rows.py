@@ -84,7 +84,9 @@ class JudgeA4(unittest.TestCase):
 
 class Target(unittest.TestCase):
     def test_every_gke_row_has_a_threshold(self):
-        self.assertEqual(set(run.ROWS_BY_TARGET["gke"]), set(judge.THRESHOLDS["gke"]))
+        # Focused-only rows (M1, ADR-0028 cloud addendum) carry a threshold but are not in the full demo.
+        rows = set(run.ROWS_BY_TARGET["gke"]) | set(run.FOCUSED_ONLY_ROWS["gke"])
+        self.assertEqual(rows, set(judge.THRESHOLDS["gke"]))
 
     def test_out_of_scope_rows_are_not_run(self):
         # ADR-0027 Scope: S1, S4 and R2 on GCP are the landing zone proofs.

@@ -78,8 +78,8 @@ ROWS_BY_TARGET = {
 }
 # Rows that run only as a focused row on a target with its own cluster (make g1-up). They are never
 # part of the default full demo, so they are not in ROWS_BY_TARGET (ADR-0025).
-# M1 is kind only (ADR-0028); its cloud parity is a separate, approved session.
-FOCUSED_ONLY_ROWS = {"kind": ["G1", "X1", "M1"], "eks": ["G1", "X1"], "aks": ["G1", "X1"], "gke": []}
+# M1 runs on every target (ADR-0028 and its cloud addendum); each cloud session is approved on its own.
+FOCUSED_ONLY_ROWS = {"kind": ["G1", "X1", "M1"], "eks": ["G1", "X1", "M1"], "aks": ["G1", "X1", "M1"], "gke": ["M1"]}
 # The modules holding each cloud's own rows (A4, S4, R2 and on EKS S1b, S5).
 CLOUD_ROWS = {"eks": eks_rows, "aks": aks_rows, "gke": gke_rows}
 ROWS = ROWS_BY_TARGET["kind"]
@@ -1833,7 +1833,7 @@ def apply_m1_profile(profile: str) -> None:
     """Switch the isolated M1 application and wait until Alertmanager has loaded the route, or dropped it.
     With Alertmanager down (the negative proof) there is nothing to wait for, and the row reports error."""
     log(f"profile -> {profile} (M1 only)")
-    app_path = f"m1/{profile}"
+    app_path = f"m1/{profile}" if TARGET == "kind" else f"targets/{TARGET}/m1/{profile}"
     set_focused_path("m1", app_path, profile)
     wait_for(lambda: app_state("selfheal-m1")["path"] == app_path, 120, step=3, what="M1 app path")
     wait_for(lambda: app_state("selfheal-m1")["sync"] == "Synced", 180, step=3, what="M1 app Synced")
