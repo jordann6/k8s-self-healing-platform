@@ -175,7 +175,9 @@ desired count, so a deliberate scale-down does not page, and `promtool test
 rules` proves that offline in `make check`.
 
 One honest limit on M1. The receiver stands in for a pager, so the proof
-ends at a delivered webhook and not at a phone. It ran once, on kind only.
+ends at a delivered webhook and not at a phone. It has run on kind and on
+EKS (`eks-m1-run1`, healed, the page at 81.5s on the pods' own clocks). AKS and
+GKE are next, and the cloud results land here together once all three have run.
 
 ## Run it
 
@@ -186,9 +188,10 @@ make down
 ```
 
 G1 and X1 have their own kind clusters. `make g1-up` then
-`make demo ROWS=G1`, or `make x1-up` then `make demo ROWS=X1`. M1 is kind
-only, `make m1-up` then `make demo ROWS=M1`. On the clouds G1 and X1
-run with `TARGET=eks` or `TARGET=aks` inside a paid session. GKE runs the
+`make demo ROWS=G1`, or `make x1-up` then `make demo ROWS=X1`. M1 on kind
+is `make m1-up` then `make demo ROWS=M1`. On the clouds G1 and X1
+run with `TARGET=eks` or `TARGET=aks`, and M1 with `TARGET=eks`, `aks` or
+`gke`, inside a paid session. GKE runs the
 in-cluster rows with `TARGET=gke`.
 
 Needs docker (about 4 GB free for the cluster), kind, kubectl, helm, cilium,
@@ -522,10 +525,15 @@ at 134s, after the replicas had moved.
   PDB allowed 0 disruptions, Karpenter's drain blocked, and the teardown
   removed Karpenter with two nodes still running. Predestroy now deletes the
   app first and stops if any node survives.
-- **The organization keeps Config.** The landing zone's SCP denies deleting
-  Config recorders, delivery channels and rules in member accounts, so the
-  lab's recorder, rule, delivery bucket and its key stay after teardown (about
-  $1 a month) and `eks-verify-gone` reports them as kept.
+- **The landing zone owns Config.** The first sessions found the landing
+  zone's SCP denying the Config deletes, so the lab's own recorder, rule and
+  delivery bucket stayed after teardown. The landing zone now runs a standing
+  recorder, `lz-config-recorder`, in every member account, and AWS allows one
+  per region. So the lab creates only the S4 rule and its remediation, which
+  evaluate on that recorder, and the SCP exempts the role Terraform assumes.
+  Teardown now leaves nothing of the lab's, and `eks-verify-gone` checks every
+  Config line as gone ([ADR-0006](docs/adr/0006-aws-module-design.md),
+  addendum 2026-12-02).
 
 ### On kind (phase 1)
 
