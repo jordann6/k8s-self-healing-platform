@@ -33,13 +33,20 @@ AWS_PROFILE="$MGMT_PROFILE" aws sts get-caller-identity --query Arn --output tex
 
 export AWS_PROFILE="$LAB_PROFILE" AWS_REGION="$region"
 
-echo "preflight: one Config recorder per region"
+echo "preflight: the landing zone's Config recorder (row S4's rule runs on it)"
+# ADR-0006, addendum 2026-12-02: the lab adds a rule only. The recorder is the
+# landing zone's lz-config-recorder, which must record and cover security groups.
 recorders="$(aws configservice describe-configuration-recorders --query 'ConfigurationRecorders[].name' --output text)"
-case "$recorders" in
-"" | "None") ok "no recorder yet; the lab creates selfheal-recorder" ;;
-"selfheal-recorder") ok "only the lab's own recorder (a previous session's state is still applied?)" ;;
-*) bad "another recorder exists ($recorders): the lab cannot create its own; see docs/runbook-aws.md" ;;
-esac
+if [[ "$recorders" != "lz-config-recorder" ]]; then
+	bad "expected only lz-config-recorder, found '$recorders'; see docs/runbook-aws.md"
+else
+	recording="$(aws configservice describe-configuration-recorder-status \
+		--query "ConfigurationRecordersStatus[?name=='lz-config-recorder'].recording | [0]" --output text)"
+	[[ "$recording" == "True" ]] && ok "lz-config-recorder is recording" || bad "lz-config-recorder is not recording ($recording)"
+	covers="$(aws configservice describe-configuration-recorders --configuration-recorder-names lz-config-recorder \
+		--query "ConfigurationRecorders[0].[recordingGroup.allSupported, contains(recordingGroup.resourceTypes, 'AWS::EC2::SecurityGroup')]" --output text)"
+	[[ "$covers" == *True* ]] && ok "it records AWS::EC2::SecurityGroup" || bad "it does not record AWS::EC2::SecurityGroup ($covers)"
+fi
 
 echo "preflight: GuardDuty"
 det="$(aws guardduty list-detectors --query 'DetectorIds[0]' --output text)"

@@ -25,9 +25,11 @@ make eks-cost         # Infracost estimate (needs `infracost auth login` once)
 make eks-preflight    # read-only: accounts, Config recorder, GuardDuty admin, leftovers, quota, IPv4
 ```
 
-The preflight fails if another Config recorder exists in the lab account and
-region (one per region; the lab owns its own), if GuardDuty is not a member of
-the security account, or if anything from an earlier session is still there.
+The preflight fails unless the landing zone's `lz-config-recorder` is recording
+in the lab account and covers security groups (row S4's rule runs on it, the
+lab creates no recorder of its own, ADR-0006 addendum 2026-12-02), if GuardDuty
+is not a member of the security account, or if anything from an earlier
+session is still there.
 
 ## 1. Infrastructure
 
@@ -110,19 +112,7 @@ cluster, instances (Karpenter's included), NAT gateways, the VPC, Cilium
 ENIs, Runtime Monitoring and its endpoint and security group, the lab's
 Config recorder, rule and document, AMP, Grafana, FIS templates and running
 experiments, evidence snapshots, RDS, secrets, functions, state machines, ECR,
-buckets, and KMS keys not pending deletion. Every line must say "gone" or
-"kept"; the KMS keys that were deleted stay in their 7-day deletion window,
-which is expected.
-
-"Kept" lines are the lab's Config recorder, rule, delivery bucket and the key
-of its delivery channel: the organization's SCP denies removing Config in
-member accounts, so the destroy apply ends with an `AccessDeniedException` on
-`config:DeleteConfigRule`. That error is expected. Then restore the kept
-bucket's hardening (the destroy removed it) and re-run the check:
-
-```bash
-AWS_PROFILE=$MGMT_PROFILE terraform -chdir=$PWD/infra/aws plan -target=module.config_bucket -out=keep.tfplan \
-  -var='cluster_public_access_cidrs=["'"$(curl -4 -s ifconfig.me)"'/32"]'
-AWS_PROFILE=$MGMT_PROFILE terraform -chdir=$PWD/infra/aws apply $PWD/infra/aws/keep.tfplan
-make eks-verify-gone
-```
+buckets, and KMS keys not pending deletion. Every line must say "gone"; the
+KMS keys that were deleted stay in their 7-day deletion window, which is
+expected. A note confirms the landing zone's recorder is still recording; it is
+not the lab's and stays.
