@@ -519,6 +519,7 @@ check: test eks-check aks-check gke-check d1-store-check ## Static checks: every
 	kubectl kustomize gitops/m1/baseline >/dev/null
 	kubectl kustomize gitops/m1/hardened >/dev/null
 	scripts/render-m1-profiles.sh
+	KPS_VERSION=$(KPS_VERSION) scripts/render-cloud-m1.sh
 	kubectl kustomize gitops/d1/baseline >/dev/null
 	kubectl kustomize gitops/d1/hardened >/dev/null
 	scripts/render-d1-profiles.sh
