@@ -1,5 +1,9 @@
 """Pure M1 helper and judge tests. No cluster (ADR-0028)."""
 import base64
+import http.server
+import subprocess
+import sys
+import threading
 import unittest
 
 import judge
@@ -163,6 +167,114 @@ class Helpers(unittest.TestCase):
         self.assertEqual(m1_row.BASELINE_WAIT_S, T["baseline_wait_s"])
         self.assertGreater(m1_row.HARDENED_WAIT_S, T["page_s"])
         self.assertEqual(T, {"page_s": 120, "baseline_wait_s": 150, "dashboard_panels_min": 5})
+
+
+class FakeH:
+    """Stands in for run.py's helper module: k() returns what the test sets, or raises."""
+    def __init__(self, returncode=0, stdout="", raises=None):
+        self.returncode, self.stdout, self.raises, self.calls = returncode, stdout, raises, []
+
+    def k(self, *args, timeout=120, check=False, input=None):
+        self.calls.append((args, input))
+        if self.raises:
+            raise self.raises
+        return subprocess.CompletedProcess(args, self.returncode, self.stdout, "")
+
+
+FIRING = {"data": {"alerts": [{"state": "firing", "labels": {"alertname": "M1WebAvailabilityLow",
+                                                              "namespace": "selfheal-m1"}}]}}
+
+
+class InPodReads(unittest.TestCase):
+    """ADR-0028 cloud addendum, decision a: a failed read is unknown, never "no alert"."""
+
+    def test_a_failed_exec_is_unknown_not_absent(self):
+        probe = m1_row.parse_probe(1, "")
+        self.assertIsNone(probe)
+        self.assertEqual(m1_row.prom_state_from(probe), m1_row.UNKNOWN)
+        self.assertFalse(m1_row.am_ready_from(probe))
+        self.assertIsNone(m1_row.am_routed_from(probe))
+        self.assertIsNone(m1_row.am_alerts_from(probe))
+
+    def test_unparseable_output_is_a_failed_exec(self):
+        self.assertIsNone(m1_row.parse_probe(0, "error: container not found"))
+        self.assertIsNone(m1_row.parse_probe(0, ""))
+        self.assertIsNone(m1_row.parse_probe(0, "[1, 2]"))
+
+    def test_a_failed_request_inside_the_pod_is_unknown(self):
+        probe = {"prom_alerts": {"status": 0, "body": None, "error": "URLError"},
+                 "am_status": {"status": 503, "body": None}, "am_alerts": {"status": 0, "body": None}}
+        self.assertEqual(m1_row.prom_state_from(probe), m1_row.UNKNOWN)
+        self.assertIsNone(m1_row.am_routed_from(probe))
+        self.assertIsNone(m1_row.am_alerts_from(probe))
+
+    def test_a_read_that_was_not_asked_for_is_unknown(self):
+        self.assertEqual(m1_row.prom_state_from({"am_alerts": {"status": 200, "body": []}}), m1_row.UNKNOWN)
+
+    def test_a_good_read_separates_absent_from_firing(self):
+        self.assertIsNone(m1_row.prom_state_from({"prom_alerts": {"status": 200, "body": {"data": {"alerts": []}}}}))
+        self.assertEqual(m1_row.prom_state_from({"prom_alerts": {"status": 200, "body": FIRING}}), "firing")
+        alerts = [{"labels": {"alertname": "M1WebAvailabilityLow"}}]
+        self.assertTrue(m1_row.am_alerts_from({"am_alerts": {"status": 200, "body": alerts}}))
+        self.assertFalse(m1_row.am_alerts_from({"am_alerts": {"status": 200, "body": []}}))
+        self.assertTrue(m1_row.am_ready_from({"am_ready": {"status": 200, "body": "OK"}}))
+
+    def test_a_failed_status_read_never_satisfies_the_route_removed_wait(self):
+        # apply_m1_profile waits for am_routed(...) == want; baseline wants False.
+        self.assertIsNot(m1_row.am_routed_from(None), False)
+        status = {"config": {"original": 'receiver: "null"'}}
+        self.assertIs(m1_row.am_routed_from({"am_status": {"status": 200, "body": status}}), False)
+
+    def test_in_pod_execs_once_into_the_receiver_with_the_script_on_stdin(self):
+        h = FakeH(stdout='noise\n{"prom_alerts": {"status": 200, "body": {"data": {"alerts": []}}}}\n')
+        probe = m1_row.in_pod(h, "prom_alerts", "am_alerts")
+        self.assertEqual(len(h.calls), 1)
+        args, stdin = h.calls[0]
+        self.assertEqual(args[:5], ("-n", "selfheal-m1", "exec", "-i", "deploy/m1-receiver"))
+        self.assertNotIn("--raw", args)
+        self.assertIn("kps-prometheus.monitoring.svc:9090/api/v1/alerts", stdin)
+        self.assertIn("kps-alertmanager.monitoring.svc:9093/api/v2/alerts", stdin)
+        self.assertNotIn("/api/v2/status", stdin)
+        self.assertIsNone(m1_row.prom_state_from(probe))
+
+    def test_an_exec_timeout_is_unknown_not_a_crash(self):
+        h = FakeH(raises=subprocess.TimeoutExpired("kubectl", 40))
+        self.assertIsNone(m1_row.in_pod(h, "prom_alerts"))
+        self.assertEqual(m1_row.prom_state(h), m1_row.UNKNOWN)
+
+    def test_telemetry_with_a_failed_exec_is_not_ready(self):
+        tel = m1_row.telemetry(FakeH(returncode=1))
+        self.assertEqual(tel, {"alertmanager_ready": False, "prometheus_ready": False, "probe_exec_ok": False})
+
+    def test_the_probe_script_runs_against_real_http(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                code, body = {"/ok": (200, b'{"a": 1}'), "/text": (200, b"OK")}.get(self.path, (503, b""))
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        saved = dict(m1_row.READS)
+        try:
+            m1_row.READS.update({"prom_alerts": f"{base}/ok", "am_ready": f"{base}/text",
+                                 "am_status": f"{base}/down", "am_alerts": "http://127.0.0.1:1/closed"})
+            run = subprocess.run([sys.executable, "-I", "-"], input=m1_row.probe_script(list(m1_row.READS)),
+                                 capture_output=True, text=True, timeout=30)
+        finally:
+            m1_row.READS.clear()
+            m1_row.READS.update(saved)
+            server.shutdown()
+        out = m1_row.parse_probe(run.returncode, run.stdout)
+        self.assertEqual(out["prom_alerts"], {"status": 200, "body": {"a": 1}})
+        self.assertEqual(out["am_ready"], {"status": 200, "body": "OK"})
+        self.assertEqual(out["am_status"]["status"], 503)
+        self.assertEqual(out["am_alerts"]["status"], 0)
 
 
 if __name__ == "__main__":

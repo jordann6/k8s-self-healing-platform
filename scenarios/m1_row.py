@@ -1,13 +1,16 @@
 """M1 dashboards in Git and a page that reaches a receiver, plus pure helpers (ADR-0028).
 
-No port-forwards. Prometheus and Alertmanager are read through the API server's service
-proxy. Grafana is read from inside the receiver pod, with the script and the admin
-credentials on stdin so they never appear in argv, the process list, or the evidence.
+No port-forwards and no API server service proxy. Prometheus, Alertmanager and Grafana are all
+read from inside the receiver pod with a script on stdin (ADR-0028 cloud addendum, decision a),
+so the same path works on kind, EKS, AKS and GKE whatever the control plane can reach. The
+Grafana credentials travel on stdin too, so they never appear in argv, the process list, or the
+evidence. A failed read is reported as unknown, never as "no alert".
 """
 from __future__ import annotations
 
 import base64
 import json
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -27,8 +30,16 @@ MARKER = "M1_PAGE_DELIVERED"
 DASHBOARD_UID = "m1-availability"
 GRAFANA_SECRET = ("monitoring", "m1-grafana-admin")
 GRAFANA_URL = "http://kps-grafana.monitoring.svc"
-PROM = "/api/v1/namespaces/monitoring/services/kps-prometheus:9090/proxy"
-AM = "/api/v1/namespaces/monitoring/services/kps-alertmanager:9093/proxy"
+PROM_URL = "http://kps-prometheus.monitoring.svc:9090"
+AM_URL = "http://kps-alertmanager.monitoring.svc:9093"
+READS = {
+    "prom_alerts": f"{PROM_URL}/api/v1/alerts",
+    "am_ready": f"{AM_URL}/-/ready",
+    "am_status": f"{AM_URL}/api/v2/status",
+    "am_alerts": f"{AM_URL}/api/v2/alerts",
+}
+# A Prometheus read that failed. Distinct from None, which means the alert is absent.
+UNKNOWN = "unknown"
 # The operator names a namespaced receiver <namespace>/<AlertmanagerConfig>/<receiver>.
 ROUTED_RECEIVER = f"{NS}/m1-paging/{RECEIVER}"
 # Windows, fixed with the thresholds in ADR-0028. The hardened wait runs past page_s so a
@@ -44,6 +55,27 @@ req = urllib.request.Request(f"http://{sys.argv[1]}:8080/fault", data=body, meth
                              headers={"Content-Type": "application/json"})
 with urllib.request.urlopen(req, timeout=5) as r:
     print(r.status)
+"""
+
+# Runs inside the receiver pod from stdin. __READS__ is a JSON object of name to URL, so several
+# reads cost one exec. Every read reports its own status; 0 means the request itself failed.
+PROBE = """
+import json, urllib.error, urllib.request
+out = {}
+for name, url in json.loads('__READS__').items():
+    try:
+        with urllib.request.urlopen(url, timeout=8) as r:
+            raw = r.read()
+            try:
+                body = json.loads(raw or b"null")
+            except ValueError:
+                body = raw.decode(errors="replace")[:200]
+            out[name] = {"status": r.status, "body": body}
+    except urllib.error.HTTPError as e:
+        out[name] = {"status": e.code, "body": None}
+    except Exception as e:
+        out[name] = {"status": 0, "body": None, "error": type(e).__name__}
+print(json.dumps(out))
 """
 
 # Runs inside the receiver pod from stdin. __AUTH__ is replaced in memory only.
@@ -116,6 +148,49 @@ def route_loaded(am_status: dict[str, Any]) -> bool:
     return ROUTED_RECEIVER in ((am_status.get("config") or {}).get("original") or "")
 
 
+def probe_script(names: list[str]) -> str:
+    return PROBE.replace("__READS__", json.dumps({n: READS[n] for n in names}))
+
+
+def parse_probe(returncode: int, stdout: str) -> dict[str, Any] | None:
+    """The in-pod probe's result, or None when the exec itself failed or printed nothing usable."""
+    if returncode != 0:
+        return None
+    try:
+        out = json.loads((stdout or "").strip().splitlines()[-1])
+    except (json.JSONDecodeError, IndexError):
+        return None
+    return out if isinstance(out, dict) else None
+
+
+def read_body(probe: dict[str, Any] | None, name: str) -> Any:
+    """A read's body when it returned 200, else None."""
+    entry = (probe or {}).get(name) or {}
+    return entry.get("body") if entry.get("status") == 200 else None
+
+
+def prom_state_from(probe: dict[str, Any] | None) -> str | None:
+    """'firing', 'pending', None (absent), or UNKNOWN when the read failed."""
+    doc = read_body(probe, "prom_alerts")
+    return alert_state(doc) if isinstance(doc, dict) else UNKNOWN
+
+
+def am_ready_from(probe: dict[str, Any] | None) -> bool:
+    return ((probe or {}).get("am_ready") or {}).get("status") == 200
+
+
+def am_routed_from(probe: dict[str, Any] | None) -> bool | None:
+    """Whether Alertmanager's loaded config carries the M1 receiver, or None when the read failed,
+    so a failed read never satisfies a wait for the route to be removed."""
+    status = read_body(probe, "am_status")
+    return route_loaded(status) if isinstance(status, dict) else None
+
+
+def am_alerts_from(probe: dict[str, Any] | None) -> bool | None:
+    alerts = read_body(probe, "am_alerts")
+    return am_has_alert(alerts) if isinstance(alerts, list) else None
+
+
 def frame_has_data(result: dict[str, Any]) -> bool:
     """True when a /api/ds/query result has at least one frame with at least one value."""
     if result.get("error"):
@@ -154,28 +229,26 @@ def grafana_script(user: str, password: str) -> str:
 # cluster access
 # --------------------------------------------------------------------------- #
 
-def raw_json(h: Any, path: str) -> dict[str, Any] | list[Any] | None:
-    result = h.k("get", "--raw", path, timeout=20)
-    if result.returncode != 0:
-        return None
+def in_pod(h: Any, *names: str) -> dict[str, Any] | None:
+    """Run the named reads from inside the receiver pod in one exec."""
     try:
-        return json.loads(result.stdout)
-    except json.JSONDecodeError:
+        result = h.k("-n", NS, "exec", "-i", f"deploy/{RECEIVER}", "--", "python3", "-",
+                     input=probe_script(list(names)), timeout=40)
+    except subprocess.TimeoutExpired:
         return None
+    return parse_probe(result.returncode, result.stdout)
 
 
 def am_ready(h: Any) -> bool:
-    return h.k("get", "--raw", f"{AM}/-/ready", timeout=15).returncode == 0
+    return am_ready_from(in_pod(h, "am_ready"))
 
 
-def am_routed(h: Any) -> bool:
-    status = raw_json(h, f"{AM}/api/v2/status")
-    return isinstance(status, dict) and route_loaded(status)
+def am_routed(h: Any) -> bool | None:
+    return am_routed_from(in_pod(h, "am_status"))
 
 
 def prom_state(h: Any) -> str | None:
-    doc = raw_json(h, f"{PROM}/api/v1/alerts")
-    return alert_state(doc) if isinstance(doc, dict) else None
+    return prom_state_from(in_pod(h, "prom_alerts"))
 
 
 def grafana_probe(h: Any) -> dict[str, Any]:
@@ -229,8 +302,9 @@ def restore_all(h: Any) -> None:
 # --------------------------------------------------------------------------- #
 
 def telemetry(h: Any) -> dict[str, Any]:
-    return {"alertmanager_ready": am_ready(h),
-            "prometheus_ready": isinstance(raw_json(h, f"{PROM}/api/v1/alerts"), dict)}
+    probe = in_pod(h, "prom_alerts", "am_ready")
+    return {"alertmanager_ready": am_ready_from(probe), "prometheus_ready": prom_state_from(probe) != UNKNOWN,
+            "probe_exec_ok": probe is not None}
 
 
 def run(h: Any, _lab: Any, profile: str, directory: Path) -> dict[str, Any]:
@@ -259,15 +333,26 @@ def run(h: Any, _lab: Any, profile: str, directory: Path) -> dict[str, Any]:
         obs["fault_applied"] = toggle(h, ip, False)
         obs.update({"unready_s": None, "fired_s": None, "page_s": None, "am_received": False, "page": None})
         dashboard_checked = False
+        passes: list[float] = []
+        read_errors = 0
         while obs["fault_applied"] and h.now() - fault_at < wait_s:
-            elapsed = round(h.now() - fault_at, 3)
+            pass_start = h.now()
+            elapsed = round(pass_start - fault_at, 3)
             if obs["unready_s"] is None and available(h) < 2:
                 obs["unready_s"] = elapsed
-            if obs["fired_s"] is None and prom_state(h) == "firing":
-                obs["fired_s"] = elapsed
-            if not obs["am_received"]:
-                am_alerts = raw_json(h, f"{AM}/api/v2/alerts")
-                obs["am_received"] = isinstance(am_alerts, list) and am_has_alert(am_alerts)
+            # One exec per pass for both in-pod reads, so page_s resolution stays near the sleep.
+            names = [n for n, want in (("prom_alerts", obs["fired_s"] is None),
+                                       ("am_alerts", not obs["am_received"])) if want]
+            probe = in_pod(h, *names) if names else {}
+            if "prom_alerts" in names:
+                state = prom_state_from(probe)
+                read_errors += state == UNKNOWN
+                if state == "firing":
+                    obs["fired_s"] = elapsed
+            if "am_alerts" in names:
+                received = am_alerts_from(probe)
+                read_errors += received is None
+                obs["am_received"] = received is True
             if obs["fired_s"] is not None and not dashboard_checked:
                 # The dashboard is judged while the fault is live, so the alert panel reads 1.
                 obs["dashboard"] = grafana_probe(h)
@@ -278,6 +363,11 @@ def run(h: Any, _lab: Any, profile: str, directory: Path) -> dict[str, Any]:
                 if profile == "hardened":
                     break
             time.sleep(2)
+            passes.append(round(h.now() - pass_start, 3))
+        # ADR-0028 cloud addendum: the loop period is evidence, since it sets page_s resolution.
+        obs["loop"] = {"passes": len(passes), "read_errors": read_errors,
+                       "mean_s": round(sum(passes) / len(passes), 3) if passes else None,
+                       "max_s": max(passes) if passes else None}
         if not dashboard_checked:
             obs["dashboard"] = grafana_probe(h)
     finally:
