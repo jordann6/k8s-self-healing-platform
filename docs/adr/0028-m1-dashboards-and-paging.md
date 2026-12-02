@@ -1,6 +1,6 @@
 # ADR 0028: M1 dashboards in Git and a page that reaches a receiver (kind, $0)
 
-Status: ACCEPTED 2026-12-01 by Jordan, both decisions as recommended. Build in progress.
+Status: ACCEPTED 2026-12-01 by Jordan, both decisions as recommended. Built and proven on kind 2026-12-01.
 
 ## Context
 
@@ -146,3 +146,31 @@ LinkedIn updates (they wait for the single docs pass).
 - `selfheal-m1` is also created on the full kind demo, as X1's namespace is, because the root
   app syncs every file in `apps/<profile>`. Grafana and Alertmanager stay off there, so M1's
   dashboard ConfigMap and route are inert on that cluster.
+
+## Addendum 2026-12-01, result
+
+No threshold was changed. `kind-m1-run1` passed on the first run.
+
+| | Baseline | Hardened |
+|---|---|---|
+| Verdict | impact | healed |
+| Pod unready after the fault | 2.6 s | 2.5 s |
+| Alert firing after the fault | 69.4 s | 68.4 s |
+| Alertmanager received it | yes | yes |
+| Route loaded in Alertmanager | no | yes |
+| Page delivered | none in 150 s | 73.2 s (bound 120 s) |
+| Dashboard | found, 5 panels, none empty | found, 5 panels, none empty |
+| Resolved notification | none | 21.2 s after the restore |
+
+The route reached Alertmanager within 15 s of the profile switch, well inside the 240 s
+wait. Prometheus answered every query through both profiles with kubelet on, so the risk 1
+keep-list was not applied. Its memory use was not recorded, so the headroom is unknown.
+
+Negative proof, `kind-m1-neg1`. The Alertmanager CR was set to `spec.replicas: 0`.
+Both profiles reported `error` ("telemetry not ready: alertmanager_ready"), and the run
+exited non-zero. Alertmanager was restored and the route reloaded before teardown.
+
+Jordan took the two screenshots (the dashboard during a live fault, and the firing alert in
+Prometheus) before `make down`.
+
+Not shown. Any cloud (a separate paid session), and delivery past a webhook to a real pager.
