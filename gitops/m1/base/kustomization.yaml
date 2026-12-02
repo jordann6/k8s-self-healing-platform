@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - marker.yaml
+  - workload.yaml
+  - receiver.yaml
+  - rule.yaml
+# The dashboard lives in Git as plain JSON and reaches Grafana through the
+# sidecar, which watches for the grafana_dashboard label. No hash suffix, so the
+# ConfigMap name is stable across edits.
+generatorOptions:
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: m1-dashboard
+    namespace: selfheal-m1
+    files:
+      - m1-availability.json
+    options:
+      labels:
+        grafana_dashboard: "1"

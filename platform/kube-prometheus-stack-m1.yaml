@@ -1,0 +1,45 @@
+# Row M1 only (ADR-0028), layered after kube-prometheus-stack.yaml on M1's own
+# kind cluster. The base file keeps Grafana, Alertmanager and kubelet off for
+# every other row. M1 needs a page that reaches a receiver and a dashboard
+# loaded from Git, so it turns those three on here and nowhere else.
+grafana:
+  enabled: true
+  # Admin credentials come from a Secret made by scripts/m1-grafana-secret.sh
+  # before the install. Nothing about them is in Git.
+  admin:
+    existingSecret: m1-grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  grafana.ini:
+    auth.anonymous:
+      enabled: false
+    analytics:
+      reporting_enabled: false
+      check_for_updates: false
+  testFramework:
+    enabled: false
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 384Mi}
+alertmanager:
+  enabled: true
+  alertmanagerSpec:
+    # Only AlertmanagerConfigs labelled for M1, from any namespace. Without one
+    # (the baseline) the chart's default route sends everything to "null".
+    alertmanagerConfigSelector:
+      matchLabels:
+        selfheal.lab/m1: "true"
+    alertmanagerConfigNamespaceSelector: {}
+    resources:
+      requests: {cpu: 10m, memory: 32Mi}
+      limits: {memory: 128Mi}
+# cAdvisor series for the CPU and memory panels. M1 runs alone on its own
+# cluster, so the Prometheus memory cost the base file avoids is acceptable here.
+kubelet:
+  enabled: true

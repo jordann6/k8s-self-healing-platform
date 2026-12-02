@@ -1,0 +1,22 @@
+# Row M1 (ADR-0028 decision 5). A gap against spec, not "available < 2", so a
+# deliberate scale-down never pages. Both profiles carry the rule. The only
+# difference between them is whether anything routes it to a receiver.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: m1-availability
+  namespace: selfheal-m1
+spec:
+  groups:
+    - name: selfheal.m1
+      rules:
+        - alert: M1WebAvailabilityLow
+          expr: |
+            kube_deployment_spec_replicas{namespace="selfheal-m1",deployment="m1-web"}
+            - kube_deployment_status_replicas_available{namespace="selfheal-m1",deployment="m1-web"}
+            > 0
+          for: 1m
+          labels: {severity: page}
+          annotations:
+            summary: m1-web has {{ $value }} replica(s) fewer available than desired
+            runbook_url: docs/runbooks/web-availability.md

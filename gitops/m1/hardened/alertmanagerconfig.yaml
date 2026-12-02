@@ -1,0 +1,24 @@
+# Row M1 hardened (ADR-0028 decision 6). Pages go to the receiver. The operator
+# adds a namespace="selfheal-m1" matcher to this route (OnNamespace), which the
+# alert carries because kube-state-metrics keeps the Deployment's namespace.
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: AlertmanagerConfig
+metadata:
+  name: m1-paging
+  namespace: selfheal-m1
+  labels:
+    selfheal.lab/m1: "true"
+spec:
+  route:
+    receiver: m1-receiver
+    groupBy: [alertname]
+    groupWait: 5s
+    groupInterval: 10s
+    repeatInterval: 1h
+    matchers:
+      - {name: severity, value: page}  # matchType defaults to "="
+  receivers:
+    - name: m1-receiver
+      webhookConfigs:
+        - url: http://m1-receiver.selfheal-m1:8080/alertmanager
+          sendResolved: true

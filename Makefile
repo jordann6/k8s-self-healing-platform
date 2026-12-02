@@ -9,6 +9,7 @@
 #   make p1-up     kind + local registry + Kyverno signed-image admission
 #   make g1-up     kind + Envoy Gateway + Gateway API front door
 #   make x1-up     kind + the Quarantine operator
+#   make m1-up     kind + Prometheus, Alertmanager and Grafana: a page and a dashboard
 #   make d1-up     kind + PostgreSQL + retained local object backup
 #   make o1-up     kind + operational readiness boundary and controller
 #   make demo      baseline -> hardened, every row; writes evidence/<run-id>/
@@ -93,6 +94,9 @@ g1-up: g1-kind-up g1-platform g1-bootstrap ## Focused G1 Gateway API front-door 
 .PHONY: x1-up
 x1-up: x1-kind-up x1-platform x1-bootstrap ## Focused X1 Quarantine operator proof
 
+.PHONY: m1-up
+m1-up: m1-kind-up m1-platform m1-bootstrap ## Focused M1 paging and dashboard proof
+
 .PHONY: d1-up
 d1-up: d1-kind-up d1-platform d1-bootstrap ## Focused D1 backup, restore, and deletion-resistance proof
 
@@ -174,6 +178,13 @@ x1-kind-up: ## Create X1's kind cluster (default CNI) and load only X1 images
 	$(MAKE) repos
 	$(MAKE) x1-images
 
+.PHONY: m1-kind-up
+m1-kind-up: ## Create M1's kind cluster (default CNI) and load only M1 images
+	mkdir -p .kube
+	kind create cluster --config kind/m1-cluster.yaml --kubeconfig $(KUBECONFIG)
+	$(MAKE) repos
+	$(MAKE) m1-images
+
 .PHONY: d1-kind-up
 d1-kind-up: ## Create the kind cluster, install Cilium, and load only D1 images
 	mkdir -p .kube
@@ -254,6 +265,12 @@ x1-images: ## Build and load the X1 controller, the target, and the Git server i
 	docker build -q -t selfheal-x1:v1 app/x1
 	docker build -q -t selfheal-x1-target:v1 app/g1
 	kind load docker-image selfheal-gitserver:dev selfheal-x1:v1 selfheal-x1-target:v1 --name $(KIND_CLUSTER)
+
+.PHONY: m1-images
+m1-images: ## Build and load the O1 image (M1's web and receiver) and the Git server image
+	docker build -q -t selfheal-gitserver:dev app/gitserver
+	docker build -q -t selfheal-o1:v1 app/o1
+	kind load docker-image selfheal-gitserver:dev selfheal-o1:v1 --name $(KIND_CLUSTER)
 
 .PHONY: d1-images
 d1-images: ## Build the D1 tool and load PostgreSQL, MinIO, and Git server images
@@ -362,6 +379,15 @@ x1-platform: repos ## Install only Argo CD for focused X1
 	$(HELM) upgrade --install argocd argo/argo-cd --version $(ARGOCD_VERSION) \
 		-n argocd --create-namespace -f platform/argo-cd.yaml --wait --timeout 10m
 
+.PHONY: m1-platform
+m1-platform: repos ## Grafana secret, kube-prometheus-stack with M1 values, then Argo CD, for focused M1
+	scripts/m1-grafana-secret.sh
+	$(HELM) upgrade --install kps prometheus-community/kube-prometheus-stack --version $(KPS_VERSION) \
+		-n monitoring --create-namespace -f platform/kube-prometheus-stack.yaml \
+		-f platform/kube-prometheus-stack-m1.yaml --wait --timeout 10m
+	$(HELM) upgrade --install argocd argo/argo-cd --version $(ARGOCD_VERSION) \
+		-n argocd --create-namespace -f platform/argo-cd.yaml --wait --timeout 10m
+
 .PHONY: d1-platform
 d1-platform: repos ## Install only Argo CD for focused D1
 	$(HELM) upgrade --install argocd argo/argo-cd --version $(ARGOCD_VERSION) \
@@ -403,6 +429,10 @@ g1-bootstrap: ## Create the G1 namespaces, seed Git, and apply the G1 baseline a
 .PHONY: x1-bootstrap
 x1-bootstrap: ## Create the X1 namespace, seed Git, and apply the X1 baseline app
 	FOCUSED_X1=1 scripts/bootstrap.sh
+
+.PHONY: m1-bootstrap
+m1-bootstrap: ## Create the M1 namespace, seed Git, and apply the M1 baseline app
+	FOCUSED_M1=1 scripts/bootstrap.sh
 
 .PHONY: d1-bootstrap
 d1-bootstrap: ## Generate runtime credentials, seed Git, and apply the D1 baseline app
@@ -449,7 +479,7 @@ slo: ## Regenerate gitops/base/slo-rules.yaml from slo/ with Sloth
 
 .PHONY: test
 test: ## Unit-test the runner's honesty rules and the R2 responders' refusals (no cluster, no cloud)
-	cd scenarios && python3 -m unittest -v test_classify test_aks_rows test_gke_rows test_q2_row test_q3_row test_n1_row test_p1_row test_d1_row test_o1_row test_g1_row test_x1_row
+	cd scenarios && python3 -m unittest -v test_classify test_aks_rows test_gke_rows test_q2_row test_q3_row test_n1_row test_p1_row test_d1_row test_o1_row test_g1_row test_x1_row test_m1_row
 	cd infra/aws/responder && python3 -m unittest -v test_handler
 	cd app/r2worker && python3 -m unittest -v test_worker
 	cd app/qworker && python3 -m unittest -v test_worker
@@ -486,6 +516,9 @@ check: test eks-check aks-check gke-check d1-store-check ## Static checks: every
 	kubectl kustomize gitops/x1/baseline >/dev/null
 	kubectl kustomize gitops/x1/hardened >/dev/null
 	scripts/render-x1-profiles.sh
+	kubectl kustomize gitops/m1/baseline >/dev/null
+	kubectl kustomize gitops/m1/hardened >/dev/null
+	scripts/render-m1-profiles.sh
 	kubectl kustomize gitops/d1/baseline >/dev/null
 	kubectl kustomize gitops/d1/hardened >/dev/null
 	scripts/render-d1-profiles.sh
@@ -496,7 +529,7 @@ check: test eks-check aks-check gke-check d1-store-check ## Static checks: every
 	scripts/render-aks-profiles.sh
 	scripts/render-cloud-g1x1.sh
 	shellcheck scripts/*.sh cilium/*.sh infra/aws/rotation/build.sh
-	python3 -m py_compile app/app.py app/dbprobe/dbprobe.py app/r2worker/worker.py app/qworker/worker.py app/q2/app.py app/q3/app.py app/n1/app.py app/p1/app.py app/o1/app.py app/g1/app.py app/x1/controller.py app/d1/d1store.py scripts/d1_store_guard.py scenarios/run.py scenarios/aks_rows.py scenarios/gke_rows.py scenarios/p1_row.py scenarios/d1_row.py scenarios/o1_row.py scenarios/g1_row.py scenarios/x1_row.py infra/aws/responder/handler.py scripts/p1_registry.py
+	python3 -m py_compile app/app.py app/dbprobe/dbprobe.py app/r2worker/worker.py app/qworker/worker.py app/q2/app.py app/q3/app.py app/n1/app.py app/p1/app.py app/o1/app.py app/g1/app.py app/x1/controller.py app/d1/d1store.py scripts/d1_store_guard.py scenarios/run.py scenarios/aks_rows.py scenarios/gke_rows.py scenarios/p1_row.py scenarios/d1_row.py scenarios/o1_row.py scenarios/g1_row.py scenarios/x1_row.py scenarios/m1_row.py infra/aws/responder/handler.py scripts/p1_registry.py
 	pre-commit run --all-files
 
 # --- EKS: the AWS module ------------------------------------------------------

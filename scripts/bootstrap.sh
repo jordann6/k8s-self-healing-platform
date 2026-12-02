@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bootstrap.sh: everything outside GitOps, after the platform charts are up.
-# Idempotent. FOCUSED_Q1=1 through FOCUSED_O1=1 creates only that
+# Idempotent. FOCUSED_Q1=1 through FOCUSED_M1=1 creates only that
 # capability's dependencies. The default path creates the complete lab.
 set -euo pipefail
 
@@ -14,7 +14,8 @@ focused_d1="${FOCUSED_D1:-0}"
 focused_o1="${FOCUSED_O1:-0}"
 focused_g1="${FOCUSED_G1:-0}"
 focused_x1="${FOCUSED_X1:-0}"
-focused_count=$((focused_q1 + focused_q2 + focused_q3 + focused_n1 + focused_p1 + focused_d1 + focused_o1 + focused_g1 + focused_x1))
+focused_m1="${FOCUSED_M1:-0}"
+focused_count=$((focused_q1 + focused_q2 + focused_q3 + focused_n1 + focused_p1 + focused_d1 + focused_o1 + focused_g1 + focused_x1 + focused_m1))
 if ((focused_count > 1)); then
 	echo "bootstrap: choose one focused capability" >&2
 	exit 2
@@ -68,6 +69,12 @@ fi
 
 if ((focused_count == 0 || focused_x1 == 1)); then
 	kubectl create namespace selfheal-x1 --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+fi
+
+if ((focused_count == 0 || focused_m1 == 1)); then
+	kubectl create namespace selfheal-m1 --dry-run=client -o yaml |
+		kubectl label --local -f - pod-security.kubernetes.io/enforce=restricted -o yaml |
+		kubectl apply -f - >/dev/null
 fi
 
 if [[ "$focused_p1" == "1" ]]; then
@@ -130,6 +137,9 @@ elif [[ "$focused_g1" == "1" ]]; then
 elif [[ "$focused_x1" == "1" ]]; then
 	kubectl apply -f "$root/gitops/apps/baseline/x1.yaml" >/dev/null
 	echo "bootstrap: done (focused X1 app -> x1/baseline)"
+elif [[ "$focused_m1" == "1" ]]; then
+	kubectl apply -f "$root/gitops/apps/baseline/m1.yaml" >/dev/null
+	echo "bootstrap: done (focused M1 app -> m1/baseline)"
 elif [[ "$focused_d1" == "1" ]]; then
 	kubectl apply -f "$root/gitops/apps/baseline/d1.yaml" >/dev/null
 	echo "bootstrap: done (focused D1 app -> d1/baseline)"

@@ -80,6 +80,10 @@ THRESHOLDS = {
         # informational (ADR-0025 decision 3) so it has no threshold here.
         # X1 (kind only). Fixed in ADR-0026 before the first run.
         "X1": {"isolate_s": 10, "blocked_s": 30, "resume_s": 30},
+        # M1 (kind only). Fixed in ADR-0028 before the first run. page_s is fault to
+        # delivery: the 1m hold, a 10s scrape, a 10s evaluation, 5s groupWait, and slack.
+        # The baseline waits baseline_wait_s for a page that must not come.
+        "M1": {"page_s": 120, "baseline_wait_s": 150, "dashboard_panels_min": 5},
         "G1": {"route_status_s": 30, "legit_status": 200, "denied_status": 404, "failed_status": 500},
         "O1": {"controller_recover_s": 60, "evidence_s": 30,
                "alert_s": 30, "release_s": 30},
@@ -237,6 +241,10 @@ HYPOTHESES = {
           "requested before evidence exists, release only on a later request after the evidence, resume from status "
           "after the controller is killed, and refuse to isolate its own pod, with a role that cannot delete pods "
           "or read Secrets.",
+    "M1": "When one of two web replicas goes unready, the availability alert fires and an AlertmanagerConfig "
+          "delivers the page to the receiver within 120 seconds of the fault, and Grafana has loaded the "
+          "availability dashboard from Git with all five panels returning data, where the baseline alert fires "
+          "and nobody is paged.",
     "O1": "The hardened namespace enforces a resource budget and default limits, confines the operator to a "
           "named release request, replaces a failed controller within 60 seconds, captures evidence and delivers "
           "a matching alert within 30 seconds, then releases quarantine only after evidence while restoring access.",
@@ -937,6 +945,43 @@ def judge_x1(o: dict, t: dict):
     return True, why, True, a_ok and b_ok and c_ok and d_ok and e_ok
 
 
+def judge_m1(o: dict, t: dict):
+    """Judge M1 without turning a broken paging or dashboard pipeline into a result (ADR-0028 M1e)."""
+    tel = o.get("telemetry") or {}
+    down = [name for name in ("prometheus_ready", "alertmanager_ready", "grafana_ready") if tel.get(name) is not True]
+    if down:
+        return False, f"M1 telemetry not ready: {', '.join(down)}", False, False
+    missing = [name for name in ("fault_applied", "fired_s", "page_s", "dashboard") if name not in o]
+    if missing:
+        return False, f"M1 required telemetry missing: {', '.join(missing)}", False, False
+    if o.get("fault_applied") is not True:
+        return False, "the readiness fault was never applied, so nothing was tested", False, False
+    if o.get("fired_s") is None:
+        return False, "M1WebAvailabilityLow never fired, so the fault did not take", False, False
+    if o.get("profile") == "baseline":
+        impact = o.get("page_s") is None
+        why = (f"the alert fired at {o['fired_s']}s (Alertmanager received it: {o.get('am_received')}) and no page "
+               f"reached the receiver in {t['baseline_wait_s']}s" if impact
+               else f"a page reached the receiver at {o['page_s']}s with no route, so there is nothing to harden")
+        return True, why, impact, False
+
+    dash = o.get("dashboard") or {}
+    if "found" not in dash or "empty_panels" not in dash:
+        return False, "M1 dashboard telemetry missing", False, False
+    page_ok = le(o.get("page_s"), t["page_s"]) and (o.get("page") or {}).get("namespace") == "selfheal-m1"
+    dash_ok = (dash.get("found") is True and (dash.get("panels") or 0) >= t["dashboard_panels_min"]
+               and not dash.get("empty_panels"))
+    page_text = (f"paged in {o['page_s']}s (fired at {o['fired_s']}s)" if o.get("page_s") is not None
+                 else f"no page within the window (fired at {o['fired_s']}s)")
+    dash_text = ("dashboard loaded from Git with every panel returning data" if dash_ok else
+                 "dashboard not loaded" if dash.get("found") is not True else
+                 f"dashboard has {dash.get('panels')} panels, empty: {', '.join(dash.get('empty_panels') or []) or 'none'}")
+    resolved = o.get("resolved_s")
+    why = f"{page_text} {page_ok}, {dash_text} {dash_ok}, resolved notification " + (
+        f"{resolved}s after restore (informational)" if resolved is not None else "not seen (informational)")
+    return True, why, True, page_ok and dash_ok
+
+
 def judge_d1(o: dict, t: dict):
     source = o.get("source") or {}
     source_ok = (source.get("available") is True and source.get("rows") == t["rows"]
@@ -1372,7 +1417,7 @@ JUDGES = {"A1": judge_a1, "A2": judge_a2, "A3": judge_a3, "A4": judge_a4, "A5": 
           "S1": judge_s1, "S1b": judge_s1b, "S2": judge_s2, "S3": judge_s3, "S4": judge_s4,
           "S5": judge_s5, "R1": judge_r1, "R2": judge_r2, "Q1": judge_q1, "Q2": judge_q2,
           "Q3": judge_q3, "N1": judge_n1, "P1": judge_p1, "D1": judge_d1,
-          "O1": judge_o1, "G1": judge_g1, "X1": judge_x1}
+          "O1": judge_o1, "G1": judge_g1, "X1": judge_x1, "M1": judge_m1}
 
 
 def verdict(row: str, profile: str, obs: dict, baseline_status: str | None, target: str = "kind") -> dict:

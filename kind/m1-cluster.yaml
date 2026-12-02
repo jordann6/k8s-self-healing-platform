@@ -1,0 +1,8 @@
+# Focused M1 cluster. The claim is that a page reaches a receiver and a
+# dashboard loads from Git, not anything about the CNI, so it runs on the
+# default kind CNI like X1 (ADR-0028).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: selfheal
+nodes:
+  - role: control-plane

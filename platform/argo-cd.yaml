@@ -49,8 +49,9 @@ configs:
       - apiGroups: [cert-manager.io]
         kinds: [Certificate]
         clusters: ["*"]
+      # Row M1 routes its page with an AlertmanagerConfig (ADR-0028).
       - apiGroups: [monitoring.coreos.com]
-        kinds: [PrometheusRule, PodMonitor]
+        kinds: [PrometheusRule, PodMonitor, AlertmanagerConfig]
         clusters: ["*"]
       # Row A3 on AKS (KEDA add-on) and row Q1 on kind (KEDA chart): the
       # ScaledObjects, plus Q1's TriggerAuthentication (rare, so cheap to watch).
