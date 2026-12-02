@@ -1,0 +1,42 @@
+{
+  "t0": 1796190108.958957,
+  "profile": "hardened",
+  "telemetry": {
+    "alertmanager_ready": true,
+    "prometheus_ready": true,
+    "grafana_ready": true
+  },
+  "route_loaded": true,
+  "dashboard_before_fault": {
+    "grafana_ready": true,
+    "found": true,
+    "provisioned": true,
+    "panels": 5,
+    "empty_panels": []
+  },
+  "fault_pod": "m1-web-75987c5d7-j54ns",
+  "fault_applied": true,
+  "unready_s": 2.49,
+  "fired_s": 68.383,
+  "page_s": 73.249,
+  "am_received": true,
+  "page": {
+    "alertnames": [
+      "M1WebAvailabilityLow"
+    ],
+    "namespace": "selfheal-m1",
+    "startsAt": "2026-12-02T05:42:58.973Z",
+    "status": "firing"
+  },
+  "dashboard": {
+    "grafana_ready": true,
+    "found": true,
+    "provisioned": true,
+    "panels": 5,
+    "empty_panels": []
+  },
+  "restored": true,
+  "recovered_s": 2.532,
+  "resolved_s": 21.23,
+  "window_s": 180
+}
