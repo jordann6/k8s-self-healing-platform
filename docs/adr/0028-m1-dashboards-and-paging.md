@@ -327,3 +327,41 @@ restored before teardown.
 3. Where `render-cloud-m1.sh` sits in `make check`. Recommended, right after
    `render-m1-profiles.sh` (before the D1 line) so it actually runs. The alternative is beside
    `render-cloud-g1x1.sh`, which the D1 failure currently skips.
+
+## Addendum 2026-12-02, kind result after the cloud prep
+
+No threshold was changed. `kind-m1-run2` ran the in-pod reads (decision a) and passed on the
+first run, with the same verdicts as run1.
+
+| | Baseline | Hardened |
+|---|---|---|
+| Verdict | impact | healed |
+| Pod unready after the fault | 2.8 s | 2.7 s |
+| Alert firing after the fault | 87.4 s | 87.4 s |
+| Alertmanager received it | yes | yes |
+| Route loaded in Alertmanager | no | yes |
+| Page delivered | none in 150 s | 87.4 s (bound 120 s) |
+| Dashboard | found, 5 panels, none empty | found, 5 panels, none empty |
+| Resolved notification | none | 27.5 s after the restore |
+| Loop passes, mean and max period | 65, 2.3 s and 3.1 s | 35, 2.5 s and 2.7 s |
+| Failed in-pod reads | 0 | 0 |
+
+Why firing came 19 s later than run1, and why the page shares the firing pass. A diagnostic on
+the same cluster polled `/api/v1/alerts`, `/api/v1/rules` and an `ALERTS` instant query once a
+second from inside the receiver pod through one more fault. The three agreed to within one poll,
+so the in-pod reads do not lag. The rule went pending at 06:45:23.014. The evaluation 60 s later
+ran at 06:46:22.999, 15 ms short of the 1m `for`, so the rule fired one evaluation later at
+06:46:33.006. That extra 10 s evaluation is the gap between run1 (68.4 s) and run2 (87.4 s).
+Prometheus sends the alert with `startsAt` set to the pending start plus `for`, which was already
+more than `groupWait` (5 s) in the past, so Alertmanager flushed at once and the page reached the
+receiver 31 ms after the alert fired. Run2 shows the same pattern (page at 06:41:33.06,
+`startsAt` 06:41:23.014). So the page lands within one loop pass of firing, and the worst case
+from fault to page on kind is about 90 s, inside the 120 s bound.
+
+Negative proof, `kind-m1-neg2`. The Alertmanager CR was set to `spec.replicas: 0`. Both
+profiles reported `error` ("telemetry not ready: alertmanager_ready"), and the run exited
+non-zero. The in-pod exec succeeded and Prometheus and Grafana read ready, so the error is the
+Alertmanager read alone. Alertmanager was restored and the hardened route reloaded within 15 s
+before `make down`.
+
+Not shown. Any cloud. Each cloud session follows the addendum above and is approved on its own.
