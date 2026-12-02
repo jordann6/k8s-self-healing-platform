@@ -87,3 +87,9 @@ grafana:
 # cAdvisor scrape is affordable, as on EKS.
 kubelet:
   enabled: true
+# Row M1 (ADR-0028 cloud addendum): Alertmanager is turned on by kube-prometheus-stack-m1.yaml,
+# which cannot carry a nodeSelector because kind nodes have no pool label. It is pinned here.
+alertmanager:
+  alertmanagerSpec:
+    nodeSelector:
+      selfheal.lab/nodes: system

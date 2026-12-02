@@ -1,0 +1,168 @@
+{
+  "run_id": "kind-m1-run2",
+  "target": "kind",
+  "started": "2026-12-02T06:36:21.166Z",
+  "rows": [
+    "M1"
+  ],
+  "partial": true,
+  "preconditions": {
+    "context": "kind-selfheal",
+    "api_ready": true,
+    "argocd/argocd-application-controller": true,
+    "gitops/gitserver": true,
+    "monitoring/kps-kube-state-metrics": true,
+    "monitoring/prometheus-kps-prometheus": true,
+    "monitoring/alertmanager-kps-alertmanager": true,
+    "monitoring/kps-grafana": true,
+    "m1_synced": true
+  },
+  "versions": {
+    "repo_commit": "deb648b4baa73a28c59fdc3887887fd603f85471-dirty",
+    "cilium": null,
+    "falco": null,
+    "falco-talon": null,
+    "argo-rollouts": null,
+    "external-secrets": null,
+    "cert-manager": null,
+    "chaos-controller-manager": null,
+    "reloader-reloader": null,
+    "keda-operator": null,
+    "rabbitmq": null,
+    "qworker": null,
+    "q2-signal": null,
+    "q2-target": null,
+    "vpa-vertical-pod-autoscaler-recommender": null,
+    "q3-target": null,
+    "n1-server": null,
+    "n1-client": null,
+    "n1-denied": null,
+    "o1-controller": null,
+    "o1-alert-receiver": null,
+    "kubernetes": "v1.37.0"
+  },
+  "results": {
+    "M1": {
+      "baseline": {
+        "status": "impact",
+        "reason": "the alert fired at 87.375s (Alertmanager received it: True) and no page reached the receiver in 150s",
+        "thresholds": {
+          "page_s": 120,
+          "baseline_wait_s": 150,
+          "dashboard_panels_min": 5
+        },
+        "pass": true
+      },
+      "hardened": {
+        "status": "healed",
+        "reason": "paged in 87.378s (fired at 87.378s) True, dashboard loaded from Git with every panel returning data True, resolved notification 27.539s after restore (informational)",
+        "thresholds": {
+          "page_s": 120,
+          "baseline_wait_s": 150,
+          "dashboard_panels_min": 5
+        },
+        "pass": true
+      }
+    }
+  },
+  "observations": {
+    "M1": {
+      "baseline": {
+        "t0": 1796193383.422528,
+        "profile": "baseline",
+        "telemetry": {
+          "alertmanager_ready": true,
+          "prometheus_ready": true,
+          "probe_exec_ok": true,
+          "grafana_ready": true
+        },
+        "route_loaded": false,
+        "dashboard_before_fault": {
+          "grafana_ready": true,
+          "found": true,
+          "provisioned": true,
+          "panels": 5,
+          "empty_panels": []
+        },
+        "fault_pod": "m1-web-75987c5d7-4469n",
+        "fault_applied": true,
+        "unready_s": 2.793,
+        "fired_s": 87.375,
+        "page_s": null,
+        "am_received": true,
+        "page": null,
+        "dashboard": {
+          "grafana_ready": true,
+          "found": true,
+          "provisioned": true,
+          "panels": 5,
+          "empty_panels": []
+        },
+        "loop": {
+          "passes": 65,
+          "read_errors": 0,
+          "mean_s": 2.325,
+          "max_s": 3.069
+        },
+        "restored": true,
+        "recovered_s": 2.666,
+        "window_s": 150,
+        "window": "fault to page (or to the end of the no-page window), the dashboard while the alert fires, the restore, and the resolved notification",
+        "alerts_fired": []
+      },
+      "hardened": {
+        "t0": 1796193604.99947,
+        "profile": "hardened",
+        "telemetry": {
+          "alertmanager_ready": true,
+          "prometheus_ready": true,
+          "probe_exec_ok": true,
+          "grafana_ready": true
+        },
+        "route_loaded": true,
+        "dashboard_before_fault": {
+          "grafana_ready": true,
+          "found": true,
+          "provisioned": true,
+          "panels": 5,
+          "empty_panels": []
+        },
+        "fault_pod": "m1-web-75987c5d7-4469n",
+        "fault_applied": true,
+        "unready_s": 2.71,
+        "fired_s": 87.378,
+        "page_s": 87.378,
+        "am_received": true,
+        "page": {
+          "alertnames": [
+            "M1WebAvailabilityLow"
+          ],
+          "namespace": "selfheal-m1",
+          "startsAt": "2026-12-02T06:41:23.014Z",
+          "status": "firing"
+        },
+        "dashboard": {
+          "grafana_ready": true,
+          "found": true,
+          "provisioned": true,
+          "panels": 5,
+          "empty_panels": []
+        },
+        "loop": {
+          "passes": 35,
+          "read_errors": 0,
+          "mean_s": 2.488,
+          "max_s": 2.723
+        },
+        "restored": true,
+        "recovered_s": 2.478,
+        "resolved_s": 27.539,
+        "window_s": 180,
+        "window": "fault to page (or to the end of the no-page window), the dashboard while the alert fires, the restore, and the resolved notification",
+        "alerts_fired": []
+      }
+    }
+  },
+  "finished": "2026-12-02T06:42:03.272Z",
+  "pass": true
+}

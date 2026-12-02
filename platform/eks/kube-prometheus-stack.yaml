@@ -27,6 +27,9 @@ prometheus:
             action: keep
 grafana:
   enabled: true
+  # System nodes, as on AKS and GKE (ADR-0028 cloud addendum, decision b).
+  nodeSelector:
+    selfheal.lab/nodes: system
   serviceAccount:
     create: true
     name: kps-grafana
@@ -52,3 +55,9 @@ grafana:
 # On EKS the kubelet and cAdvisor scrape is affordable again (kind trimmed it).
 kubelet:
   enabled: true
+# Row M1 (ADR-0028 cloud addendum): Alertmanager is turned on by kube-prometheus-stack-m1.yaml,
+# which cannot carry a nodeSelector because kind nodes have no pool label. It is pinned here.
+alertmanager:
+  alertmanagerSpec:
+    nodeSelector:
+      selfheal.lab/nodes: system

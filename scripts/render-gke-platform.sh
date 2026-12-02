@@ -28,7 +28,8 @@ need "$tmp/cilium.yaml" 'agent-not-ready' "the agent-not-ready taint key is not 
 echo "render-gke-platform: cilium ok"
 
 helm template kps prometheus-community/kube-prometheus-stack --version "$KPS_VERSION" -n monitoring \
-	-f "$root/platform/kube-prometheus-stack.yaml" -f "$root/platform/gke/kube-prometheus-stack.yaml" >"$tmp/kps.yaml"
+	-f "$root/platform/kube-prometheus-stack.yaml" -f "$root/platform/gke/kube-prometheus-stack.yaml" \
+	-f "$root/platform/kube-prometheus-stack-m1.yaml" >"$tmp/kps.yaml"
 none "$tmp/kps.yaml" 'remoteWrite' "Prometheus remote-writes somewhere (row 3: nothing leaves the cluster on GKE)"
 need "$tmp/kps.yaml" 'metrics/cadvisor' "no cAdvisor scrape (the A3 ScaledObject reads cAdvisor CPU)"
 echo "render-gke-platform: kube-prometheus-stack ok"

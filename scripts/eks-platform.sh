@@ -126,8 +126,12 @@ install kyverno kyverno/kyverno "$KYVERNO_VERSION" kyverno -f "$root/platform/ky
 # matching AWS's documented EKS installation model.
 # shellcheck disable=SC2046
 install keda kedacore/keda "$KEDA_VERSION" keda $(values keda)
+# Row M1 (ADR-0028 cloud addendum, decision b): the Grafana admin Secret first, then the M1 values
+# layered last, so Alertmanager and Grafana are on with the cloud settings kept.
+"$root/scripts/m1-grafana-secret.sh"
 install kps prometheus-community/kube-prometheus-stack "$KPS_VERSION" monitoring \
-	-f "$root/platform/kube-prometheus-stack.yaml" -f "$kps_values"
+	-f "$root/platform/kube-prometheus-stack.yaml" -f "$kps_values" \
+	-f "$root/platform/kube-prometheus-stack-m1.yaml"
 # shellcheck disable=SC2046
 install cert-manager jetstack/cert-manager "$CERT_MANAGER_VERSION" cert-manager $(values cert-manager)
 # shellcheck disable=SC2046
