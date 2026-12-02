@@ -1,0 +1,110 @@
+{
+  "run_id": "kind-m1-neg1",
+  "target": "kind",
+  "started": "2026-12-02T05:43:41.176Z",
+  "rows": [
+    "M1"
+  ],
+  "partial": true,
+  "preconditions": {
+    "context": "kind-selfheal",
+    "api_ready": true,
+    "argocd/argocd-application-controller": true,
+    "gitops/gitserver": true,
+    "monitoring/kps-kube-state-metrics": true,
+    "monitoring/prometheus-kps-prometheus": true,
+    "monitoring/alertmanager-kps-alertmanager": true,
+    "monitoring/kps-grafana": true,
+    "m1_synced": true
+  },
+  "versions": {
+    "repo_commit": "46d7a0226d09a4397a91b373f87131b228af3a70-dirty",
+    "cilium": null,
+    "falco": null,
+    "falco-talon": null,
+    "argo-rollouts": null,
+    "external-secrets": null,
+    "cert-manager": null,
+    "chaos-controller-manager": null,
+    "reloader-reloader": null,
+    "keda-operator": null,
+    "rabbitmq": null,
+    "qworker": null,
+    "q2-signal": null,
+    "q2-target": null,
+    "vpa-vertical-pod-autoscaler-recommender": null,
+    "q3-target": null,
+    "n1-server": null,
+    "n1-client": null,
+    "n1-denied": null,
+    "o1-controller": null,
+    "o1-alert-receiver": null,
+    "kubernetes": "v1.37.0"
+  },
+  "results": {
+    "M1": {
+      "baseline": {
+        "status": "error",
+        "reason": "M1 telemetry not ready: alertmanager_ready",
+        "thresholds": {
+          "page_s": 120,
+          "baseline_wait_s": 150,
+          "dashboard_panels_min": 5
+        },
+        "pass": false
+      },
+      "hardened": {
+        "status": "error",
+        "reason": "M1 telemetry not ready: alertmanager_ready",
+        "thresholds": {
+          "page_s": 120,
+          "baseline_wait_s": 150,
+          "dashboard_panels_min": 5
+        },
+        "pass": false
+      }
+    }
+  },
+  "observations": {
+    "M1": {
+      "baseline": {
+        "t0": 1796190225.816986,
+        "profile": "baseline",
+        "telemetry": {
+          "alertmanager_ready": false,
+          "prometheus_ready": true,
+          "grafana_ready": true
+        },
+        "route_loaded": null,
+        "dashboard_before_fault": {
+          "grafana_ready": true,
+          "found": true,
+          "provisioned": true,
+          "panels": 5,
+          "empty_panels": []
+        },
+        "alerts_fired": []
+      },
+      "hardened": {
+        "t0": 1796190230.927894,
+        "profile": "hardened",
+        "telemetry": {
+          "alertmanager_ready": false,
+          "prometheus_ready": true,
+          "grafana_ready": true
+        },
+        "route_loaded": null,
+        "dashboard_before_fault": {
+          "grafana_ready": true,
+          "found": true,
+          "provisioned": true,
+          "panels": 5,
+          "empty_panels": []
+        },
+        "alerts_fired": []
+      }
+    }
+  },
+  "finished": "2026-12-02T05:43:52.535Z",
+  "pass": false
+}

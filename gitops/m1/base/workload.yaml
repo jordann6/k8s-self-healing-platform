@@ -1,0 +1,56 @@
+# The service M1 watches. Two replicas, and the fault takes one of them out of
+# readiness with the M1 toggle. The Deployment still wants 2, so the loss is
+# real and Argo CD has nothing in Git to revert (ADR-0028 decision 4).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: m1-web
+  namespace: selfheal-m1
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: m1-web}
+  template:
+    metadata:
+      labels: {app: m1-web}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: web
+          image: selfheal-o1:v1
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: O1_MODE, value: m1-web}
+            - {name: M1_FAULT_TOGGLE, value: "1"}
+          ports:
+            - containerPort: 8080
+          # A 2 s probe with one failure, so the page clock measures paging
+          # and not probe lag (ADR-0028 risk 3).
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 2
+            failureThreshold: 1
+          livenessProbe:
+            httpGet: {path: /livez, port: 8080}
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: m1-web
+  namespace: selfheal-m1
+spec:
+  selector: {app: m1-web}
+  ports:
+    - port: 8080
+      targetPort: 8080

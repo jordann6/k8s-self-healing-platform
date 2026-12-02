@@ -158,6 +158,25 @@ documentation. It needs `kubeProxyReplacement=true`, which none of the three
 targets run, and turning it on would have changed the data plane under every
 proven row.
 
+### Row M1, on kind
+
+On kind, Grafana and Alertmanager were off, so no dashboard lived in Git and
+nothing showed that an alert ever reached a person. M1 closes that gap on its
+own kind cluster, at no cost.
+
+| Row | Fault | Healing control | Result |
+|---|---|---|---|
+| M1 | One of two web replicas goes unready while the Deployment still wants 2, so Argo CD has nothing in Git to revert | An `AlertmanagerConfig` routes `severity=page` to a receiver, and Grafana loads the `m1-availability` dashboard from Git through its sidecar ([ADR-0028](docs/adr/0028-m1-dashboards-and-paging.md)) | healed on kind (`kind-m1-run1`). The baseline alert fired at 69.4s, reached Alertmanager, and paged nobody in 150s. Hardened paged in 73.2s against a 120s bound, all five panels returned data through Grafana's query API, and the resolved notice came 21.2s after the restore |
+
+With Alertmanager scaled to zero (`kind-m1-neg1`), both profiles reported
+`error` and the run failed. A missing pipeline never reads as a pass or as
+no impact. The alert compares available replicas to the Deployment's own
+desired count, so a deliberate scale-down does not page, and `promtool test
+rules` proves that offline in `make check`.
+
+One honest limit on M1. The receiver stands in for a pager, so the proof
+ends at a delivered webhook and not at a phone. It ran once, on kind only.
+
 ## Run it
 
 ```
@@ -167,7 +186,8 @@ make down
 ```
 
 G1 and X1 have their own kind clusters. `make g1-up` then
-`make demo ROWS=G1`, or `make x1-up` then `make demo ROWS=X1`. On the clouds they
+`make demo ROWS=G1`, or `make x1-up` then `make demo ROWS=X1`. M1 is kind
+only, `make m1-up` then `make demo ROWS=M1`. On the clouds G1 and X1
 run with `TARGET=eks` or `TARGET=aks` inside a paid session. GKE runs the
 in-cluster rows with `TARGET=gke`.
 

@@ -1,0 +1,48 @@
+# Stands in for a pager. Alertmanager's webhook posts here, and the receiver
+# prints M1_PAGE_DELIVERED, which the runner reads from the pod log.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: m1-receiver
+  namespace: selfheal-m1
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: m1-receiver}
+  template:
+    metadata:
+      labels: {app: m1-receiver}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: receiver
+          image: selfheal-o1:v1
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: O1_MODE, value: m1-receiver}
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: m1-receiver
+  namespace: selfheal-m1
+spec:
+  selector: {app: m1-receiver}
+  ports:
+    - port: 8080
+      targetPort: 8080

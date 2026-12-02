@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Small O1 target, alert receiver, and evidence-gated release controller."""
+"""Small O1 target, alert receiver, and evidence-gated release controller.
+
+M1 (ADR-0028) reuses the image for its web pods and its page receiver: an
+Alertmanager v4 webhook on POST /alertmanager, and a readiness toggle on
+POST /fault that exists only when M1_FAULT_TOGGLE=1. Without the toggle every
+GET answers 200, as it always has for O1."""
 from __future__ import annotations
 
 import json
@@ -16,6 +21,36 @@ NS = os.environ.get("O1_NAMESPACE", "selfheal-o1")
 API = "https://kubernetes.default.svc"
 TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 CA_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+STATE = {"ready": True}
+
+
+def fault_toggle_enabled() -> bool:
+    return os.environ.get("M1_FAULT_TOGGLE") == "1"
+
+
+def get_status(path: str, ready: bool, toggle: bool) -> int:
+    """Readiness answers 503 only while the M1 toggle is on and the pod is marked unready.
+    Liveness never fails, so the kubelet never restarts the pod and the loss stays a loss."""
+    if toggle and path == "/healthz" and not ready:
+        return 503
+    return 200
+
+
+def page_summary(payload: dict) -> dict | None:
+    """The fields M1 records from an Alertmanager v4 webhook body, or None if it is not one."""
+    if not isinstance(payload, dict) or payload.get("version") != "4":
+        return None
+    alerts = payload.get("alerts")
+    if not isinstance(alerts, list) or not alerts:
+        return None
+    labels = [a.get("labels") or {} for a in alerts if isinstance(a, dict)]
+    return {
+        "status": payload.get("status"),
+        "alertnames": sorted({lab.get("alertname") for lab in labels if lab.get("alertname")}),
+        "namespace": (payload.get("commonLabels") or {}).get("namespace"),
+        "startsAt": min((a.get("startsAt") for a in alerts if isinstance(a, dict) and a.get("startsAt")),
+                        default=None),
+    }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -28,11 +63,32 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self) -> None:  # noqa: N802
-        self._reply(200, {"ok": True, "mode": os.environ.get("O1_MODE")})
+        code = get_status(self.path, STATE["ready"], fault_toggle_enabled())
+        self._reply(code, {"ok": code == 200, "mode": os.environ.get("O1_MODE")})
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length", "0"))
-        payload = json.loads(self.rfile.read(length) or b"{}")
+        try:
+            payload = json.loads(self.rfile.read(length) or b"{}")
+        except json.JSONDecodeError:
+            self._reply(400, {"accepted": False})
+            return
+        if self.path == "/fault":
+            if not fault_toggle_enabled() or not isinstance(payload.get("ready"), bool):
+                self._reply(404 if not fault_toggle_enabled() else 400, {"accepted": False})
+                return
+            STATE["ready"] = payload["ready"]
+            print("M1_FAULT " + json.dumps({"ready": STATE["ready"]}), flush=True)
+            self._reply(200, {"accepted": True, "ready": STATE["ready"]})
+            return
+        if self.path == "/alertmanager":
+            summary = page_summary(payload)
+            if summary is None:
+                self._reply(400, {"accepted": False})
+                return
+            print("M1_PAGE_DELIVERED " + json.dumps(summary, sort_keys=True), flush=True)
+            self._reply(200, {"accepted": True})
+            return
         if self.path != "/alerts" or payload.get("kind") != "quarantine":
             self._reply(400, {"accepted": False})
             return

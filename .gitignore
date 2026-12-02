@@ -36,6 +36,8 @@ evidence/*
 !evidence/kind-x1-run6/
 !evidence/kind-x1-run8-cilium/
 !evidence/kind-x1-run7/
+!evidence/kind-m1-run1/
+!evidence/kind-m1-neg1/
 # EKS reference runs (account IDs and operator IP redacted by scripts/redact-evidence.py)
 !evidence/eks-run2/
 !evidence/eks-run2-rows/

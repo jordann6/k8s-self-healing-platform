@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: m1-profile
+  namespace: selfheal-m1
+data:
+  capability: dashboards-and-paging
