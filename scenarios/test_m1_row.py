@@ -289,5 +289,57 @@ class InPodReads(unittest.TestCase):
         self.assertEqual(out["am_alerts"]["status"], 0)
 
 
+class PageClock(unittest.TestCase):
+    """ADR-0028 EKS result: the page time comes from the pods' own log timestamps, not the loop."""
+    RECEIVER = ("2026-12-02T07:44:24.879350447Z M1_PAGE_DELIVERED {\"alertnames\": [\"M1WebAvailabilityLow\"], "
+                "\"namespace\": \"selfheal-m1\", \"status\": \"firing\"}\n"
+                "2026-12-02T07:44:54.877691825Z M1_PAGE_DELIVERED {\"alertnames\": [\"M1WebAvailabilityLow\"], "
+                "\"namespace\": \"selfheal-m1\", \"status\": \"resolved\"}\n")
+    WEB = ('2026-12-02T07:42:50.813519142Z M1_FAULT {"ready": true}\n'
+           '2026-12-02T07:43:03.398980290Z M1_FAULT {"ready": false}\n'
+           '2026-12-02T07:44:30.272941208Z M1_FAULT {"ready": true}\n')
+
+    def test_log_time_reads_kubectl_timestamps(self):
+        self.assertAlmostEqual(m1_row.log_time("2026-12-02T07:43:03.398980290Z x"), 1796197383.398980, places=5)
+        self.assertAlmostEqual(m1_row.log_time("2026-12-02T07:43:03Z x"), 1796197383.0, places=5)
+        self.assertIsNone(m1_row.log_time('M1_PAGE_DELIVERED {"status": "firing"}'))
+        self.assertIsNone(m1_row.log_time("not-a-timeZ x"))
+
+    def test_page_events_carry_the_receiver_time(self):
+        events = m1_row.page_events(self.RECEIVER)
+        self.assertEqual([e["status"] for e in events], ["firing", "resolved"])
+        self.assertAlmostEqual(events[0]["at"], 1796197464.879350, places=5)
+
+    def test_fault_time_is_the_last_unready_line(self):
+        self.assertAlmostEqual(m1_row.fault_time(self.WEB), 1796197383.398980, places=5)
+        self.assertIsNone(m1_row.fault_time('2026-12-02T07:42:50Z M1_FAULT {"ready": true}\n'))
+
+    def test_the_eks_run_reads_81_5s_not_the_loops_79_4s(self):
+        page = m1_row.first_page(m1_row.page_events(self.RECEIVER), "firing")
+        value, clock = m1_row.page_clock(page, m1_row.fault_time(self.WEB), 79.423)
+        self.assertEqual(clock, "pod-logs")
+        self.assertAlmostEqual(value, 81.48, places=2)
+
+    def test_a_late_page_the_loop_would_pass_is_a_miss(self):
+        # Delivered 121s after the fault; a 9s pass started at 115s would have recorded 115.
+        page = {"status": "firing", "alertnames": ["M1WebAvailabilityLow"], "namespace": "selfheal-m1",
+                "at": 1000.0 + 121}
+        value, clock = m1_row.page_clock(page, 1000.0, 115.0)
+        self.assertEqual((value, clock), (121.0, "pod-logs"))
+        _, h = verdicts(baseline(), hardened(page_s=value, page=page))
+        self.assertEqual(h["status"], "miss")
+
+    def test_without_timestamps_the_loop_value_is_kept_and_labelled(self):
+        self.assertEqual(m1_row.page_clock({"status": "firing"}, 1000.0, 74.0), (74.0, "loop"))
+        self.assertEqual(m1_row.page_clock({"status": "firing", "at": 1074.0}, None, 74.0), (74.0, "loop"))
+        self.assertEqual(m1_row.page_clock(None, 1000.0, None), (None, "loop"))
+
+    def test_logs_are_read_with_timestamps(self):
+        h = FakeH(stdout="")
+        m1_row.receiver_log(h)
+        m1_row.pod_log(h, "m1-web-abc")
+        self.assertTrue(all("--timestamps" in args for args, _ in h.calls))
+
+
 if __name__ == "__main__":
     unittest.main()

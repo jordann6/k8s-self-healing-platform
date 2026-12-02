@@ -9,6 +9,7 @@ evidence. A failed read is reported as unknown, never as "no alert".
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import json
 import subprocess
 import time
@@ -27,6 +28,7 @@ WEB = "m1-web"
 RECEIVER = "m1-receiver"
 ALERT = "M1WebAvailabilityLow"
 MARKER = "M1_PAGE_DELIVERED"
+FAULT_MARKER = "M1_FAULT"
 DASHBOARD_UID = "m1-availability"
 GRAFANA_SECRET = ("monitoring", "m1-grafana-admin")
 GRAFANA_URL = "http://kps-grafana.monitoring.svc"
@@ -114,15 +116,49 @@ print(json.dumps(out))
 # pure helpers
 # --------------------------------------------------------------------------- #
 
+def log_time(line: str) -> float | None:
+    """The epoch seconds of a `kubectl logs --timestamps` line (RFC 3339, nanoseconds, Z), or None."""
+    stamp = line.split(" ", 1)[0]
+    if not stamp.endswith("Z") or "T" not in stamp:
+        return None
+    whole, _, frac = stamp[:-1].partition(".")
+    try:
+        base = dt.datetime.strptime(whole, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc).timestamp()
+    except ValueError:
+        return None
+    return base + (float(f"0.{frac}") if frac.isdigit() else 0.0)
+
+
 def page_events(log: str) -> list[dict[str, Any]]:
-    """Every M1_PAGE_DELIVERED line in a receiver log, in order. Lines that do not parse are skipped."""
+    """Every M1_PAGE_DELIVERED line in a receiver log, in order. Lines that do not parse are skipped.
+    With `--timestamps` each event carries `at`, the receiver's own epoch time for the delivery."""
     out = []
     for line in log.splitlines():
         if MARKER in line:
             event = parse_marker(line, MARKER)
             if event:
+                at = log_time(line)
+                if at is not None:
+                    event["at"] = at
                 out.append(event)
     return out
+
+
+def fault_time(log: str) -> float | None:
+    """When the web pod itself recorded the readiness fault: the last `M1_FAULT {"ready": false}` line."""
+    for line in reversed(log.splitlines()):
+        if FAULT_MARKER in line and parse_marker(line, FAULT_MARKER).get("ready") is False:
+            return log_time(line)
+    return None
+
+
+def page_clock(page: dict[str, Any] | None, fault_at: float | None, loop_s: float | None) -> tuple[float | None, str]:
+    """Fault to delivery, from the pods' own log timestamps when both exist (ADR-0028 EKS result).
+    The loop's value is stamped at the start of a pass, before the log read, so it can be earlier
+    than the delivery by up to one pass; it is kept only as the fallback."""
+    if page and page.get("at") is not None and fault_at is not None:
+        return round(page["at"] - fault_at, 3), "pod-logs"
+    return loop_s, "loop"
 
 
 def first_page(events: list[dict[str, Any]], status: str) -> dict[str, Any] | None:
@@ -289,7 +325,11 @@ def toggle(h: Any, ip: str, ready: bool) -> bool:
 
 
 def receiver_log(h: Any) -> str:
-    return h.k("-n", NS, "logs", f"deploy/{RECEIVER}", timeout=30).stdout
+    return h.k("-n", NS, "logs", "--timestamps", f"deploy/{RECEIVER}", timeout=30).stdout
+
+
+def pod_log(h: Any, pod: str) -> str:
+    return h.k("-n", NS, "logs", "--timestamps", pod, timeout=30).stdout
 
 
 def restore_all(h: Any) -> None:
@@ -370,6 +410,10 @@ def run(h: Any, _lab: Any, profile: str, directory: Path) -> dict[str, Any]:
                        "max_s": max(passes) if passes else None}
         if not dashboard_checked:
             obs["dashboard"] = grafana_probe(h)
+        # Fault to delivery on the pods' own clocks, read before the restore adds a ready line.
+        obs["fault_logged_at"] = fault_time(pod_log(h, obs["fault_pod"]))
+        obs["page_s_loop"] = obs["page_s"]
+        obs["page_s"], obs["page_clock"] = page_clock(obs["page"], obs["fault_logged_at"], obs["page_s"])
     finally:
         restored_at = h.now()
         obs["restored"] = toggle(h, ip, True)
