@@ -966,7 +966,7 @@ def judge_m1(o: dict, t: dict):
         return False, "M1WebAvailabilityLow never fired, so the fault did not take", False, False
     if o.get("profile") == "baseline":
         impact = o.get("page_s") is None
-        why = (f"the alert fired at {o['fired_s']}s (Alertmanager received it: {o.get('am_received')}) and no page "
+        why = (f"the alert was first seen firing at {o['fired_s']}s (Alertmanager received it: {o.get('am_received')}) and no page "
                f"reached the receiver in {t['baseline_wait_s']}s" if impact
                else f"a page reached the receiver at {o['page_s']}s with no route, so there is nothing to harden")
         return True, why, impact, False
@@ -977,8 +977,12 @@ def judge_m1(o: dict, t: dict):
     page_ok = le(o.get("page_s"), t["page_s"]) and (o.get("page") or {}).get("namespace") == "selfheal-m1"
     dash_ok = (dash.get("found") is True and (dash.get("panels") or 0) >= t["dashboard_panels_min"]
                and not dash.get("empty_panels"))
-    page_text = (f"paged in {o['page_s']}s (fired at {o['fired_s']}s)" if o.get("page_s") is not None
-                 else f"no page within the window (fired at {o['fired_s']}s)")
+    # page_s is on the pods' own clocks; fired_s is the loop pass that first saw the alert firing,
+    # so it can read later than the page (ADR-0028 cloud addendum, risk 3).
+    clock = " on the pod clocks" if o.get("page_clock") == "pod-logs" else ""
+    page_text = (f"paged in {o['page_s']}s{clock} (alert first seen firing at {o['fired_s']}s)"
+                 if o.get("page_s") is not None
+                 else f"no page within the window (alert first seen firing at {o['fired_s']}s)")
     dash_text = ("dashboard loaded from Git with every panel returning data" if dash_ok else
                  "dashboard not loaded" if dash.get("found") is not True else
                  f"dashboard has {dash.get('panels')} panels, empty: {', '.join(dash.get('empty_panels') or []) or 'none'}")

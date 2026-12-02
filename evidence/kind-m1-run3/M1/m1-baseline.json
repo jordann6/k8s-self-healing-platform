@@ -1,0 +1,44 @@
+{
+  "t0": 1796200052.3914182,
+  "profile": "baseline",
+  "telemetry": {
+    "alertmanager_ready": true,
+    "prometheus_ready": true,
+    "probe_exec_ok": true,
+    "grafana_ready": true
+  },
+  "route_loaded": false,
+  "dashboard_before_fault": {
+    "grafana_ready": true,
+    "found": true,
+    "provisioned": true,
+    "panels": 5,
+    "empty_panels": []
+  },
+  "fault_pod": "m1-web-75987c5d7-gj9cq",
+  "fault_applied": true,
+  "unready_s": 3.289,
+  "fired_s": 82.346,
+  "page_s": null,
+  "am_received": true,
+  "page": null,
+  "dashboard": {
+    "grafana_ready": true,
+    "found": true,
+    "provisioned": true,
+    "panels": 5,
+    "empty_panels": []
+  },
+  "loop": {
+    "passes": 64,
+    "read_errors": 0,
+    "mean_s": 2.352,
+    "max_s": 3.209
+  },
+  "fault_logged_at": 1796200056.3623927,
+  "page_s_loop": null,
+  "page_clock": "loop",
+  "restored": true,
+  "recovered_s": 2.665,
+  "window_s": 150
+}

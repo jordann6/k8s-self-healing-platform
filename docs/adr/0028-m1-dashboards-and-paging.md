@@ -308,6 +308,16 @@ restored before teardown.
    down, M1 reports a telemetry error, which is correct, since the receiver is also the pager.
 3. Exec latency on a cloud API server (about 0.5 to 1 s per call) lengthens each loop pass.
    That widens the resolution of `page_s`, not its value. The period is in the evidence.
+   Corrected 2026-12-02 after the EKS run. It did change the value. `page_s` was stamped at the
+   start of the pass that found the page, before the receiver log was read, so it could be
+   earlier than the true delivery by up to one pass (EKS recorded 79.4 s for a true 81.5 s, with
+   passes up to 9.2 s). A page truly delivered just after `page_s` could have been judged in
+   bound. Since then `page_s` is fault to delivery on the pods' own clocks, the receiver's
+   `kubectl logs --timestamps` line for the page minus the web pod's line for the fault
+   (`M1_FAULT {"ready": false}`), and the evidence carries `page_clock: pod-logs`. The loop's
+   value stays in `page_s_loop`, and is used only when a timestamp is missing
+   (`page_clock: loop`). The threshold is unchanged. `fired_s` and `unready_s` keep loop
+   resolution and are informational.
 
 ### Verification (kind, $0)
 
