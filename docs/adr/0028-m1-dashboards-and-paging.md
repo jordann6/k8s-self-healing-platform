@@ -1,0 +1,148 @@
+# ADR 0028: M1 dashboards in Git and a page that reaches a receiver (kind, $0)
+
+Status: ACCEPTED 2026-12-01 by Jordan, both decisions as recommended. Build in progress.
+
+## Context
+
+Every row in this lab judges "fired at" from the Prometheus API. On kind, Grafana and
+Alertmanager are off on purpose (`platform/kube-prometheus-stack.yaml`), and no cloud row
+reads Grafana. So the repo has no dashboard in Git and no evidence that an alert ever
+reaches a human. That is the one gap a beginner DevSecOps lab (kind, Helm, Trivy, Actions,
+Prometheus, Grafana) shows that this platform does not.
+
+M1 closes it as one focused row, added the way G1 and X1 were. Kind only, $0.
+
+## Decision
+
+1. Focused row. `FOCUSED_ONLY_ROWS["kind"]` gains `"M1"`. `ROWS_BY_TARGET` is unchanged, so
+   the full demo keeps the lean values file.
+2. Cluster. `kind/m1-cluster.yaml`, one node, default CNI. The claim is about paging, not
+   the CNI (the X1 reasoning).
+3. No new image. `app/o1` (`selfheal-o1:v1`) serves both `m1-web` and `m1-receiver`, with
+   two additive endpoints.
+   - `POST /alertmanager` accepts an Alertmanager v4 webhook body and prints
+     `M1_PAGE_DELIVERED {status, alertnames, namespace, startsAt}`.
+   - `POST /fault {"ready": bool}` is honoured only when `M1_FAULT_TOGGLE=1`. With the
+     toggle set, `GET /healthz` returns 503 while unready and `GET /livez` always returns 200.
+     Without it, every GET still returns 200, so O1 behaviour is unchanged.
+4. Fault. One of two `m1-web` replicas goes unready through the toggle. The Deployment
+   still wants 2, so this is a real availability loss that Argo CD cannot undo by
+   reverting Git. Scaling the Deployment down is rejected, since it fights self-heal.
+5. Alert. `M1WebAvailabilityLow` is
+   `kube_deployment_spec_replicas{namespace="selfheal-m1",deployment="m1-web"} - kube_deployment_status_replicas_available{namespace="selfheal-m1",deployment="m1-web"} > 0`
+   for 1m, labels `severity: page`, annotation `runbook_url` pointing at
+   `docs/runbooks/web-availability.md`. A gap against spec, not `available < 2`, so a
+   deliberate scale-down does not page.
+6. Routing (hardened only). An `AlertmanagerConfig` in `selfheal-m1`, labelled
+   `selfheal.lab/m1: "true"`, routes `severity=page` to
+   `http://m1-receiver.selfheal-m1:8080/alertmanager` with `groupWait: 5s` and
+   `sendResolved: true`. The operator's default OnNamespace matcher adds
+   `namespace="selfheal-m1"`, which matches because the KSM series carry the Deployment's
+   namespace label.
+7. Platform values. `platform/kube-prometheus-stack-m1.yaml`, layered after the base file,
+   turns on Grafana (sidecar dashboards on label `grafana_dashboard`, all namespaces,
+   admin from Secret `m1-grafana-admin`, anonymous off), Alertmanager (config selector on
+   `selfheal.lab/m1: "true"`, all namespaces) and kubelet (cAdvisor for the CPU and memory
+   panels).
+8. Grafana secret. `scripts/m1-grafana-secret.sh` makes the admin password with
+   `openssl rand` before the Helm install. It is never committed.
+9. Runner access, no port-forwards.
+   - Prometheus alerts and Alertmanager `/-/ready` through the API server service proxy
+     (`kubectl get --raw /api/v1/namespaces/monitoring/services/<svc>:<port>/proxy/...`).
+   - Grafana through `kubectl exec -i deploy/m1-receiver -- python3 -`, script and
+     credentials on stdin so they never appear in argv or the process list.
+   - The fault toggle is a POST from the receiver pod to the chosen `m1-web` pod's IP. The
+     Service cannot be used, because an unready pod leaves its endpoints and the restore
+     POST would never reach it. Exec from the receiver follows O1's `_probe_target`.
+10. Dashboard `m1-availability`, committed as JSON and generated into a ConfigMap by
+    `configMapGenerator` without a hash suffix. Five panels: replicas available vs desired,
+    container restarts, CPU vs limit, memory working set vs limit, and alert state as
+    `max(ALERTS{alertname="M1WebAvailabilityLow"}) or vector(0)`, which is never empty by
+    design. Datasource uid `prometheus`.
+
+## Facts checked before this ADR (2026-12-01)
+
+- `helm template` of kube-prometheus-stack 92.17.1 (operator v0.94.2) with the base values
+  plus the proposed M1 values renders clean. Grafana datasource uids are `prometheus` and
+  `alertmanager`. Grafana's Deployment is `kps-grafana`. The Alertmanager CR is
+  `kps-alertmanager`, so the operator's StatefulSet is `alertmanager-kps-alertmanager`.
+- `app/o1/app.py` `do_GET` returns 200 on any path today, so adding `/healthz` and `/livez`
+  behaviour behind the toggle is additive.
+- `o1_row.parse_marker`, `set_focused_path`, `classify` and `seed-git.sh` (which copies all
+  of `gitops/`) exist and are reused unchanged.
+
+## Contract
+
+| Check | Profile | Pass | Otherwise |
+|---|---|---|---|
+| M1a rule fires | both | `M1WebAvailabilityLow` firing in Prometheus after the fault | `error` (the fault did not take) |
+| M1b page | baseline | no `M1_PAGE_DELIVERED` within 150 s of the fault | a page here is `no-impact` (nothing to harden) |
+| M1b page | hardened | `M1_PAGE_DELIVERED` with `status=firing` within `page_s` of the fault | miss |
+| M1c resolved | hardened | resolved notification recorded after restore | informational only |
+| M1d dashboard | both, judged in hardened | Grafana has loaded `m1-availability` from Git and every panel query returns data through `/api/ds/query` | an empty panel is a miss |
+| M1e telemetry | both | Alertmanager `/-/ready` and Grafana `/api/health` ok | `error`, never `healed` or `no-impact` |
+
+Baseline verdict `impact` means "fired, nobody paged". Hardened `healed` needs M1a, M1b
+within bound, M1d and M1e.
+
+## Thresholds, fixed before any run
+
+- `page_s: 120`, fault to delivery. The 1m `for`, a 10 s scrape, a 10 s evaluation, 5 s
+  `groupWait`, plus slack for the kubelet readiness probe period.
+- Baseline waits 150 s for a page that must not come.
+- `dashboard_panels_min: 5`.
+
+## Risks
+
+1. kubelet scraping. The base file turns kubelet off because cAdvisor series are most of
+   Prometheus' memory on kind. M1 runs alone on its own cluster with the 900Mi limit kept.
+   If Prometheus is OOM-killed, the fix is a `metricRelabelings` keep-list for the two
+   container series, not a higher limit.
+2. The negative proof sets the Alertmanager CR to `spec.replicas: 0` outside Helm. That is
+   drift on purpose, and the run is torn down afterwards.
+3. Readiness probe period. If the `m1-web` probe uses defaults (10 s period, 3 failures),
+   unready takes up to 30 s to register, which counts against `page_s`. The workload sets
+   `periodSeconds: 2`, `failureThreshold: 1` so the bound measures paging, not probing.
+
+## Verification (on go, local only)
+
+1. `make check` green. Unit tests cover the hardened page, the baseline no-page, the
+   Alertmanager-down error, the empty-panel miss and the missing-telemetry error.
+2. `make m1-up`, then `make demo ROWS=M1 RUN_ID=kind-m1-run1`. Expect baseline `impact`
+   and hardened `healed` within 120 s, with the dashboard check passing.
+3. Negative. Alertmanager CR at `spec.replicas: 0`, rerun, expect `error`, keep the
+   evidence beside the run.
+4. Jordan takes two screenshots (the dashboard and the firing alert), then `make down`.
+5. gitleaks over the full history. Local commits only, no push until Jordan says so.
+
+## Out of scope
+
+EKS, AKS and GKE parity (a separate paid session approved on its own). Site, resume and
+LinkedIn updates (they wait for the single docs pass).
+
+## Decisions for Jordan
+
+1. Accept the thresholds as written (`page_s` 120, baseline wait 150 s, 5 panels).
+2. Accept turning kubelet on for M1 only, with the relabel keep-list as the fallback if
+   Prometheus runs out of memory.
+
+## Build notes 2026-12-01, where the build differs from the decisions above
+
+- Argo CD watches only the kinds on its inclusion list (`platform/argo-cd.yaml`), and
+  `AlertmanagerConfig` was not on it, so the hardened route would never have synced. It is
+  added to the base list and to the EKS list, which must cover the base one.
+- The route's matcher leaves `matchType` out. `=` is the operator's default, and kustomize
+  writes a bare `=` unquoted, which YAML 1.1 parsers read as a special tag.
+- `render-m1-profiles.sh` runs `promtool test rules` as well as `check rules`. A real gap
+  fires after the 1m hold and not before, and a deliberate scale-down never pages. promtool
+  comes from `quay.io/prometheus/prometheus:v3.15.1`, the version the chart pins, when it is
+  not installed locally.
+- The profile switch waits until Alertmanager's own loaded config carries (or drops) the
+  receiver `selfheal-m1/m1-paging/m1-receiver`. The operator's Secret reaches the pod on the
+  kubelet's volume sync, which can take a minute, so a synced Argo app is not enough. With
+  Alertmanager down the switch does not wait, and the row records the telemetry error.
+- The runner judges the dashboard while the alert is firing, so the alert panel reads 1. A
+  panel counts as having data only when every one of its queries returned a non-empty frame.
+- `selfheal-m1` is also created on the full kind demo, as X1's namespace is, because the root
+  app syncs every file in `apps/<profile>`. Grafana and Alertmanager stay off there, so M1's
+  dashboard ConfigMap and route are inert on that cluster.
