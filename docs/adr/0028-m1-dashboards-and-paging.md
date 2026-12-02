@@ -174,3 +174,156 @@ Jordan took the two screenshots (the dashboard during a live fault, and the firi
 Prometheus) before `make down`.
 
 Not shown. Any cloud (a separate paid session), and delivery past a webhook to a real pager.
+
+## Addendum, cloud contract (EKS, AKS, GKE), written before any overlay or runner change
+
+Status: ACCEPTED 2026-12-02 by Jordan, all decisions as recommended (render-cloud-m1.sh runs right after render-m1-profiles.sh). No cloud is touched by this step, which
+ends with a second kind run ($0). Each cloud session is approved on its own.
+
+### Facts checked 2026-12-02, by reading the repo on main at bbc507e
+
+1. The kind runner reads Prometheus and Alertmanager through the API server service proxy
+   (`m1_row.PROM` and `m1_row.AM`, `kubectl get --raw .../services/<svc>:<port>/proxy/...`).
+   That path needs the control plane to reach the pod on 9090 and 9093.
+   - EKS. `infra/aws/eks.tf` adds one node to node rule (all ports, `self = true`). The
+     module's recommended cluster to node rules (`terraform-aws-modules/eks` 21.x,
+     `node_groups.tf`) open 443, 10250, 4443, 10251, 6443, 8443 and 9443 only. Under Cilium ENI
+     IPAM pod addresses carry the node security group, so 9090 and 9093 are closed to the
+     control plane. Expect the proxy to fail.
+   - GKE. The cluster is private (`enable_private_nodes`, `enable_private_endpoint`), and
+     `infra/gcp/network.tf` denies all ingress at priority 65534 under GKE's own allows, which
+     let the control plane reach nodes on 443 and 10250. Whether GKE tunnels the service proxy
+     through its konnectivity agent on 1.36 was not checked. Treat it as unproven.
+   - AKS. The API server reaches pods through konnectivity, so the proxy probably works. It is
+     not relied on.
+2. No CiliumClusterwideNetworkPolicy exists in the repo. Every CiliumNetworkPolicy and
+   NetworkPolicy is namespaced, and none selects `selfheal-m1` or `monitoring`. So the receiver
+   pod can reach `kps-prometheus:9090` and `kps-alertmanager:9093`, and Alertmanager can reach
+   the receiver on 8080, on all three clouds. Kind proved M1 on the default CNI, so this is the
+   first time the path runs under Cilium.
+3. Grafana differs per cloud. The EKS and AKS override files turn Grafana on with no
+   `admin.existingSecret` (chart 92.17.1 leaves `adminPassword` unset, so the Grafana subchart
+   generates a random one) and the default sidecar search scope. The GKE override sets a Grafana
+   nodeSelector but leaves Grafana off, as the base file does. Alertmanager is off on all three.
+   The M1 runner reads Secret `monitoring/m1-grafana-admin`.
+4. Kind nodes carry no `selfheal.lab/nodes` label, so the shared `kube-prometheus-stack-m1.yaml`
+   cannot carry a nodeSelector. All three clouds label their system nodes
+   `selfheal.lab/nodes: system` (`infra/aws/eks.tf`, `infra/azure/aks.tf`, `infra/gcp/gke.tf`).
+5. Images. `eks-images.sh` and `aks-images.sh` push `o1` and map `selfheal-o1` in the generated
+   component. `gke-images.sh` pushes only `app` (v1 and v2) and `gitserver`, and maps only
+   `selfheal-app`. Images are tagged by the session's git SHA, so every cloud session rebuilds
+   `o1` with the M1 endpoints.
+6. Argo CD already watches `AlertmanagerConfig` in `platform/argo-cd.yaml` (kind, AKS, GKE) and
+   `platform/eks/argo-cd.yaml`. No change.
+7. The runner rejects M1 on a cloud today. `FOCUSED_ONLY_ROWS` lists M1 for kind only,
+   `apply_m1_profile` uses the kind path `m1/<profile>`, and `judge.THRESHOLDS` has no M1 entry
+   for eks, aks or gke, so `verdict()` would raise KeyError. `runner()` and `clock_keys()` fall
+   back to the shared runner when the cloud module has no M1 entry, which is wanted.
+8. Workload nodes are tainted on EKS (Karpenter pool) and AKS. GKE runs a fixed workload pool.
+   The GKE system pool is three `e2-standard-2` nodes.
+9. The kind runner reads a failed proxy call as "no alert". `prom_state` returns None both when
+   the alert is absent and when the read failed, and `wait_for(prom_state(h) is None)` before
+   the fault accepts either.
+10. `make check` stops at `render-d1-profiles.sh` (pre-existing, it greps for an image in a
+    gitignored generated overlay). Every line after it in the `check` recipe, including
+    `render-cloud-g1x1.sh`, does not run on a plain `make check` today.
+
+### Decisions
+
+(a) In-pod reads on every target, kind included. Prometheus alerts, Alertmanager `/-/ready`,
+`/api/v2/status` and `/api/v2/alerts` are read from inside the receiver pod with
+`kubectl -n selfheal-m1 exec -i deploy/m1-receiver -- python3 -`, script on stdin, as Grafana is
+read today. One code path on every target, and no firewall or security group change. Per loop
+pass the Prometheus state and the Alertmanager alerts come from ONE exec, so the loop does not
+slow by one exec per read. The pass period is recorded in the evidence. A failed exec or a
+failed in-pod request reads as a telemetry error, never as "no alert" (fact 9). The pure helpers
+(`alert_state`, `am_has_alert`, `route_loaded`) are unchanged. Kind is re-proved afterwards.
+
+(b) Layer the M1 values on all three clouds, every session. Each cloud platform script runs
+`scripts/m1-grafana-secret.sh` before the kps install and passes
+`-f platform/kube-prometheus-stack.yaml -f <cloud values> -f platform/kube-prometheus-stack-m1.yaml`.
+Helm deep-merges maps, so the EKS sigv4 settings and the AKS workload identity settings survive.
+This changes the platform under every cloud row, not only M1.
+- Alertmanager pods now exist on every cloud cluster. Without an M1 `AlertmanagerConfig` the
+  chart's default route sends everything to "null", so nothing is delivered anywhere.
+- Grafana is turned on for GKE, where it was off, and on EKS and AKS its admin password now
+  comes from `m1-grafana-admin` (random, made per session, never committed) instead of the
+  chart's generated one. Its sidecar searches all namespaces.
+- No other row reads Grafana or Alertmanager (ADR-0003). Their verdicts do not depend on them.
+- Each cloud override file gains `alertmanager.alertmanagerSpec.nodeSelector:
+  {selfheal.lab/nodes: system}` (fact 4). Grafana is already pinned on AKS and GKE. EKS gains
+  the same Grafana nodeSelector so all Grafana pods sit on system nodes.
+
+(c) Thresholds unchanged on every cloud.
+
+| Threshold | kind | EKS | AKS | GKE |
+|---|---|---|---|---|
+| `page_s` | 120 | 120 | 120 | 120 |
+| `baseline_wait_s` | 150 | 150 | 150 | 150 |
+| `dashboard_panels_min` | 5 | 5 | 5 | 5 |
+
+Nothing in the page path leaves the cluster. Prometheus, Alertmanager and the webhook receiver
+are all in-cluster, and the managed backends (AMP, Azure Monitor workspace) are not read by M1.
+So no cloud service latency applies. The numbers are written here before any cloud run, and a
+miss is reported as a miss.
+
+(d) M1 pods pinned to system nodes on the clouds. The cloud overlays patch every M1 Deployment
+with `nodeSelector: {selfheal.lab/nodes: system}`, so no M1 pod waits on Karpenter or lands on a
+tainted node.
+
+(e) Every cloud session runs the negative proof as well, `<cloud>-m1-neg1` with the
+Alertmanager CR at `spec.replicas: 0`. Both profiles must report `error`. Alertmanager is
+restored before teardown.
+
+### Build shape (for review, not yet built)
+
+- `gitops/targets/{eks,aks,gke}/m1/{baseline,hardened}`. Resource `../../../../m1/<profile>`,
+  component `../../generated`, a nodeSelector patch on every Deployment.
+- `gitops/targets/{eks,aks,gke}/apps/{baseline,hardened}/m1.yaml`, copied from that cloud's
+  `x1.yaml` (GKE has none, so from EKS with the path changed). The cloud root app syncs every
+  file in `targets/<cloud>/apps/<profile>`, so M1 also deploys on a full cloud demo, as X1
+  does. Its alert fires only on a replica gap, and its route exists only in hardened.
+- `selfheal-m1` (Pod Security `restricted`, as on kind) is created by the three cloud
+  bootstraps.
+- `gke-images.sh` pushes `o1` and maps `selfheal-o1`.
+- `run.py`. M1 joins `FOCUSED_ONLY_ROWS` for eks, aks and gke, and `apply_m1_profile` uses
+  `targets/<cloud>/m1/<profile>` off kind, as `apply_x1_profile` does.
+- `judge.py`. `THRESHOLDS[c]["M1"] = dict(THRESHOLDS["kind"]["M1"])` for each cloud, with a
+  parity test like O1's.
+- `scripts/render-cloud-m1.sh`, offline. It kustomizes all six cloud overlays and checks the
+  image rewrite, the nodeSelector, and that the `AlertmanagerConfig` is in hardened only. It
+  then runs `helm template` per cloud with the three files layered and checks Grafana on,
+  `admin.existingSecret: m1-grafana-admin`, sidecar `searchNamespace: ALL`, datasource uid
+  `prometheus`, the Alertmanager CR with the `selfheal.lab/m1` selector and the system
+  nodeSelector, the M1 precondition names (`prometheus-kps-prometheus`,
+  `alertmanager-kps-alertmanager`, `kps-grafana`, `kps-kube-state-metrics`), and on EKS and
+  AKS that the AMP or Azure Monitor datasource is still there.
+
+### Risks
+
+1. GKE system pool headroom. Grafana and Alertmanager add two pods to three `e2-standard-2`
+   nodes. If either stays Pending, that is an `error` for the session, and the fix is a request
+   change in the GKE file, not a larger pool.
+2. The in-pod reads make the receiver a dependency of the measurement. If the receiver pod is
+   down, M1 reports a telemetry error, which is correct, since the receiver is also the pager.
+3. Exec latency on a cloud API server (about 0.5 to 1 s per call) lengthens each loop pass.
+   That widens the resolution of `page_s`, not its value. The period is in the evidence.
+
+### Verification (kind, $0)
+
+1. `make check` with only the known D1 failure, plus `scripts/render-cloud-m1.sh` run directly
+   (fact 10).
+2. `make m1-up`, `make demo ROWS=M1 RUN_ID=kind-m1-run2`. Expect baseline `impact` and hardened
+   `healed` within 120 s, as in run1.
+3. `kind-m1-neg2`, the Alertmanager CR at 0. Expect `error` on both profiles. Restore, then
+   `make down`.
+4. Redact, gitleaks one path per call, then gitleaks over the full history. Local commits only.
+
+### Decisions for Jordan
+
+1. Accept (a) to (e) as written. Recommended, all five.
+2. Accept that (b) adds Alertmanager everywhere and Grafana on GKE, under every cloud row, and
+   replaces the generated Grafana password on EKS and AKS with the per-session M1 Secret.
+3. Where `render-cloud-m1.sh` sits in `make check`. Recommended, right after
+   `render-m1-profiles.sh` (before the D1 line) so it actually runs. The alternative is beside
+   `render-cloud-g1x1.sh`, which the D1 failure currently skips.
