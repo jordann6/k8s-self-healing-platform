@@ -1,0 +1,13 @@
+# M1 on AKS, hardened profile. The kind profile with the registry image for selfheal-o1, every
+# Deployment pinned to the system nodes so no M1 pod waits on a workload node (ADR-0028 cloud
+# addendum, decision d).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../m1/hardened
+components:
+  - ../../generated
+patches:
+  - target: {kind: Deployment}
+    patch: |-
+      - {op: add, path: /spec/template/spec/nodeSelector, value: {selfheal.lab/nodes: system}}

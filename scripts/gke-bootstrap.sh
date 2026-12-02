@@ -39,6 +39,9 @@ kubectl -n cert-manager get secret lab-ca -o jsonpath='{.data.ca\.crt}' | base64
 	kubectl apply -f - >/dev/null
 kubectl -n selfheal get secret web-tls >/dev/null 2>&1 || "$root/scripts/static-cert.sh" 3600 >/dev/null
 
+echo "gke-bootstrap: M1 namespace (restricted Pod Security)"
+kubectl apply -f "$root/bootstrap/m1-namespace.yaml" >/dev/null
+
 echo "gke-bootstrap: Git"
 kubectl -n gitops rollout status deploy/gitserver --timeout=180s >/dev/null
 "$root/scripts/seed-git.sh"

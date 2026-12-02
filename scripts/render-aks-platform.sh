@@ -22,7 +22,8 @@ need "$tmp/cilium.yaml" '^  enable-ipv4-masquerade: "true"$' "masquerade is off 
 echo "render-aks-platform: cilium ok"
 
 helm template kps prometheus-community/kube-prometheus-stack --version "$KPS_VERSION" -n monitoring \
-	-f "$root/platform/kube-prometheus-stack.yaml" -f "$root/platform/aks/kube-prometheus-stack.yaml" >"$tmp/kps.yaml"
+	-f "$root/platform/kube-prometheus-stack.yaml" -f "$root/platform/aks/kube-prometheus-stack.yaml" \
+	-f "$root/platform/kube-prometheus-stack-m1.yaml" >"$tmp/kps.yaml"
 need "$tmp/kps.yaml" 'workloadIdentity:' "remote write has no azureAd.workloadIdentity"
 need "$tmp/kps.yaml" 'azure.workload.identity/use: "true"' "Prometheus or Grafana pod lacks the workload identity label"
 need "$tmp/kps.yaml" 'type: grafana-azureprometheus-datasource' "Grafana data source is not the Azure Monitor Prometheus plugin"

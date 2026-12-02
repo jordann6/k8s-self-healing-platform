@@ -95,8 +95,12 @@ install() { # release chart version namespace [extra helm args...]
 	echo "  $rel"
 	helm upgrade --install "$rel" "$chart" --version "$ver" -n "$ns" --create-namespace "$@" --wait --timeout 10m >/dev/null
 }
+# Row M1 (ADR-0028 cloud addendum, decision b): the Grafana admin Secret first, then the M1 values
+# layered last, so Alertmanager and Grafana are on with the cloud settings kept.
+"$root/scripts/m1-grafana-secret.sh"
 install kps prometheus-community/kube-prometheus-stack "$KPS_VERSION" monitoring \
-	-f "$root/platform/kube-prometheus-stack.yaml" -f "$kps_values"
+	-f "$root/platform/kube-prometheus-stack.yaml" -f "$kps_values" \
+	-f "$root/platform/kube-prometheus-stack-m1.yaml"
 # Row Q3 (ADR-0020): the upstream chart, recommender only, against AKS's own
 # metrics-server. The managed VPA add-on stays off (it always installs the
 # updater and admission controller).

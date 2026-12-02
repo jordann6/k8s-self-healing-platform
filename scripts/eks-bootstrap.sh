@@ -51,6 +51,9 @@ kubectl apply -f "$root/bootstrap/o1-runtime.yaml" >/dev/null
 echo "eks-bootstrap: G1 and X1 namespaces (restricted Pod Security)"
 kubectl apply -f "$root/bootstrap/g1-x1-namespaces.yaml" >/dev/null
 
+echo "eks-bootstrap: M1 namespace (restricted Pod Security)"
+kubectl apply -f "$root/bootstrap/m1-namespace.yaml" >/dev/null
+
 echo "eks-bootstrap: N1 capture namespace (privileged, hostNetwork tcpdump)"
 kubectl apply -f "$root/bootstrap/n1-capture-namespace.yaml" >/dev/null
 

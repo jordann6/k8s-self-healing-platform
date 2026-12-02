@@ -6,9 +6,10 @@
 #
 #   selfheal/app:<sha>-v1   the good release   selfheal/app:<sha>-v2   the bad release (row A2)
 #   selfheal/gitserver:<sha>
+#   selfheal/o1:<sha>       row M1's web and receiver (ADR-0028 cloud addendum)
 #
 # Only the in-cluster rows run on GKE (ADR-0027, Scope), so no Q1 to X1
-# images. The repository has immutable tags: a tag that exists is not rebuilt.
+# images. M1 reuses the O1 image, so o1 is the one exception. The repository has immutable tags: a tag that exists is not rebuilt.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 tf="$root/infra/gcp"
@@ -42,6 +43,7 @@ echo "gke-images: building for linux/amd64 at $sha"
 push app "$sha-v1" --build-arg RELEASE=v1 "$root/app"
 push app "$sha-v2" --build-arg RELEASE=v2 "$root/app"
 push gitserver "$sha" "$root/app/gitserver"
+push o1 "$sha" "$root/app/o1"
 
 gen="$root/gitops/targets/gke/generated"
 mkdir -p "$gen"
@@ -54,6 +56,9 @@ images:
   - name: selfheal-app
     newName: $registry/app
     newTag: $sha-v1
+  - name: selfheal-o1
+    newName: $registry/o1
+    newTag: $sha
 EOY
 printf '%s\n' "$sha" >"$gen/IMAGE_SHA"
 printf '%s/gitserver:%s\n' "$registry" "$sha" >"$gen/GITSERVER_IMAGE"

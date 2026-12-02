@@ -1,0 +1,9 @@
+# Namespace for row M1 on EKS, AKS and GKE (ADR-0028 cloud addendum). Kind creates the same name in
+# scripts/bootstrap.sh. M1's pods are non-root, read-only root, no privilege escalation, so the
+# restricted profile is enforced, as on kind.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: selfheal-m1
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

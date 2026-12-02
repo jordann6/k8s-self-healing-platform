@@ -84,8 +84,12 @@ install() { # release chart version namespace [extra helm args...]
 	echo "  $rel"
 	helm upgrade --install "$rel" "$chart" --version "$ver" -n "$ns" --create-namespace "$@" --wait --timeout 10m >/dev/null
 }
+# Row M1 (ADR-0028 cloud addendum, decision b): the Grafana admin Secret first, then the M1 values
+# layered last, so Alertmanager and Grafana are on with the cloud settings kept.
+"$root/scripts/m1-grafana-secret.sh"
 # shellcheck disable=SC2046
-install kps prometheus-community/kube-prometheus-stack "$KPS_VERSION" monitoring $(values kube-prometheus-stack)
+install kps prometheus-community/kube-prometheus-stack "$KPS_VERSION" monitoring $(values kube-prometheus-stack) \
+	-f "$root/platform/kube-prometheus-stack-m1.yaml"
 # shellcheck disable=SC2046
 install keda kedacore/keda "$KEDA_VERSION" keda $(values keda)
 # shellcheck disable=SC2046
