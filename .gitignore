@@ -37,6 +37,7 @@ evidence/*
 !evidence/kind-x1-run8-cilium/
 !evidence/kind-x1-run7/
 !evidence/kind-m1-run1/
+!evidence/kind-m1-run3/
 !evidence/kind-m1-neg1/
 !evidence/kind-m1-run2/
 !evidence/kind-m1-neg2/
