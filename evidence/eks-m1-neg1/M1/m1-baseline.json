@@ -1,0 +1,18 @@
+{
+  "t0": 1796197741.039386,
+  "profile": "baseline",
+  "telemetry": {
+    "alertmanager_ready": false,
+    "prometheus_ready": true,
+    "probe_exec_ok": true,
+    "grafana_ready": true
+  },
+  "route_loaded": null,
+  "dashboard_before_fault": {
+    "grafana_ready": true,
+    "found": true,
+    "provisioned": true,
+    "panels": 5,
+    "empty_panels": []
+  }
+}
