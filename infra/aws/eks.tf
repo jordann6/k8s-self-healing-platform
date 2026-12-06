@@ -24,8 +24,10 @@ module "eks" {
 
   # Public endpoint scoped to the operator's /32 for the runner; private
   # endpoint for the R2 responder Lambda, which runs in the private subnets.
-  endpoint_public_access       = !local.lz
-  endpoint_public_access_cidrs = var.cluster_public_access_cidrs
+  endpoint_public_access = !local.lz
+  # null in LZ mode: EKS validates this list even with the public endpoint off,
+  # and rejects the TEST-NET placeholder the variable defaults to (first LZ apply).
+  endpoint_public_access_cidrs = local.lz ? null : var.cluster_public_access_cidrs
   endpoint_private_access      = true
 
   # LZ mode: the endpoint is private only, and the operator reaches it through
