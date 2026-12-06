@@ -15,7 +15,7 @@ cd "$root"
 : "${KYVERNO_VERSION:?}" "${KEDA_VERSION:?}" "${KPS_VERSION:?}" "${CERT_MANAGER_VERSION:?}" "${ESO_VERSION:?}"
 : "${ROLLOUTS_VERSION:?}" "${RELOADER_VERSION:?}" "${ENVOY_GATEWAY_VERSION:?}" "${ARGOCD_VERSION:?}"
 : "${CHAOS_MESH_VERSION:?}" "${TALON_VERSION:?}" "${FALCO_VERSION:?}"
-: "${K6_IMAGE:?}" "${RABBITMQ_IMAGE:?}" "${POSTGRES_VERSION:?}"
+: "${K6_IMAGE:?}" "${RABBITMQ_IMAGE:?}" "${POSTGRES_VERSION:?}" "${ENVOY_PROXY_IMAGE:?}"
 
 out="infra/aws/lz/mirror-images.txt"
 work="$(mktemp -d)"
@@ -78,6 +78,8 @@ for r in sorted(refs):
 	echo "$K6_IMAGE"
 	echo "$RABBITMQ_IMAGE"
 	echo "postgres:$POSTGRES_VERSION"
+	# G1's proxy, deployed by the Envoy Gateway controller, never in a chart render.
+	echo "$ENVOY_PROXY_IMAGE"
 } | python3 -c '
 import sys
 import importlib.util

@@ -117,6 +117,18 @@ if [[ "$(AWS_PROFILE="$MGMT_PROFILE" terraform -chdir="$root/infra/aws" output -
   - name: rabbitmq
     newName: $mirror/docker.io/library/rabbitmq
 EOF
+	# G1's proxy Deployment is built at runtime by the Envoy Gateway controller,
+	# so neither the Helm post-renderer nor a kustomize images: entry reaches it.
+	# Pin it on the EnvoyProxy resource instead.
+	: "${ENVOY_PROXY_IMAGE:?run through make}"
+	cat >>"$gen/kustomization.yaml" <<EOF
+patches:
+  - target: {group: gateway.envoyproxy.io, version: v1alpha1, kind: EnvoyProxy, name: g1}
+    patch: |-
+      - op: add
+        path: /spec/provider/kubernetes/envoyDeployment/container
+        value: {image: $mirror/docker.io/$ENVOY_PROXY_IMAGE}
+EOF
 	k6="$(grep -o 'grafana/k6:[^" ]*' "$root/scenarios/run.py" | head -1)"
 	printf '%s/docker.io/%s\n' "$mirror" "$k6" >"$gen/K6_IMAGE"
 fi

@@ -1,5 +1,6 @@
 # Written by make eks-lz-images. Do not edit by hand.
 docker.io/curlimages/curl:latest
+docker.io/envoyproxy/envoy:distroless-v1.40.2
 docker.io/envoyproxy/gateway:v1.10.0
 docker.io/envoyproxy/ratelimit:5ae0682e
 docker.io/falcosecurity/falco-talon:0.3.0

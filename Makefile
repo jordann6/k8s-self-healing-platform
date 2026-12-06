@@ -57,6 +57,9 @@ KEDA_VERSION            := 2.21.0    # kind and EKS; AKS uses its managed add-on
 VPA_VERSION             := 0.16.0    # app 1.8.1, recommender only, row Q3 on kind, EKS and AKS (ADR-0020)
 RABBITMQ_IMAGE          := rabbitmq:3.13.7-management  # row Q1 broker
 ENVOY_GATEWAY_VERSION   := v1.10.0   # Gateway API v1.6.1, Kubernetes 1.34 to 1.37, row G1 (ADR-0025)
+# The proxy image Envoy Gateway v1.10.0 deploys by default. The controller builds the proxy
+# Deployment at runtime, so no chart render shows it. LZ mode mirrors and pins it (ADR-0029).
+ENVOY_PROXY_IMAGE       := envoyproxy/envoy:distroless-v1.40.2
 KYVERNO_VERSION         := 3.9.2     # app v1.19.2, row P1 on kind, EKS and AKS (ADR-0021)
 POSTGRES_VERSION        := 17.11-alpine3.24
 
@@ -638,7 +641,7 @@ eks-plan: eks-preflight ## Write infra/aws/tfplan (API scoped to your IPv4 /32) 
 .PHONY: eks-lz-images
 eks-lz-images: ## LZ mode: render every chart and rewrite infra/aws/lz/mirror-images.txt (no credentials; CHECK=1 only diffs)
 	$(CHART_VERSIONS) K6_IMAGE=$(strip $(K6_IMAGE)) RABBITMQ_IMAGE=$(strip $(RABBITMQ_IMAGE)) \
-		POSTGRES_VERSION=$(strip $(POSTGRES_VERSION)) scripts/eks-lz-images.sh
+		POSTGRES_VERSION=$(strip $(POSTGRES_VERSION)) ENVOY_PROXY_IMAGE=$(strip $(ENVOY_PROXY_IMAGE)) scripts/eks-lz-images.sh
 
 .PHONY: eks-lz-mirror
 eks-lz-mirror: ## LZ mode, after the apply: copy every listed image into the ECR mirror (crane, whole indexes, digests kept)
@@ -658,7 +661,7 @@ eks-p1-images: ## Row P1: build one artifact, copy it to five ECR repos, sign an
 
 .PHONY: eks-images
 eks-images: ## Build linux/amd64 images, push the git SHA tags to ECR, write the generated overlay
-	$(EKS_ENV) scripts/eks-images.sh
+	$(EKS_ENV) ENVOY_PROXY_IMAGE=$(strip $(ENVOY_PROXY_IMAGE)) scripts/eks-images.sh
 
 .PHONY: eks-bootstrap
 eks-bootstrap: ## CA, partner key in Secrets Manager, S1b DB user and rotation, Git, Argo CD root app
