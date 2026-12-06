@@ -426,3 +426,52 @@ Negative proof, `eks-m1-neg1`. The Alertmanager CR was set to `spec.replicas: 0`
 reported `error` ("telemetry not ready: alertmanager_ready"), and the run exited non-zero. The
 in-pod exec succeeded and Prometheus and Grafana read ready, so the error is the Alertmanager
 read alone. Alertmanager was restored and the hardened route reloaded within 5 s.
+
+## Addendum 2026-12-06, GKE result
+
+No threshold was changed. `gke-m1-run1` passed on the first run, on the cloud contract above, and
+is the first focused row on GKE. `set_focused_path` found the root app as `selfheal-root` (path
+`targets/gke/apps/<profile>`) and `selfheal-m1` on `targets/gke/m1/<profile>`, both Synced and
+Healthy. This is also the first GKE run with Grafana and Alertmanager on, and the first with
+`page_s` from the pod clocks (`page_clock: pod-logs`).
+
+Live checks before the run.
+
+| Check | Result |
+|---|---|
+| L1 BYO Cilium | every node Ready, agent-not-ready taint lifted, readiness gate PASS |
+| L3 Falco on COS | modern eBPF probe on 7 of 7 nodes (kernel 6.12.114+) |
+| M1-L1 Grafana up from the M1 Secret | rolled out, `m1-grafana-admin` present |
+| M1-L2 dashboard loaded by the sidecar | `Writing /tmp/dashboards/m1-availability.json` |
+| M1-L3 Alertmanager selector | `selfheal.lab/m1: "true"`, nodeSelector includes `selfheal.lab/nodes: system` |
+| M1-L4 in-pod reach | 200 from Prometheus, Alertmanager and Grafana |
+| M1-L5 pods on system nodes | receiver and both web pods on two of the three system nodes, image `selfheal/o1` from Artifact Registry |
+| M1-L6 Prometheus memory, kubelet on | 300Mi against the 900Mi limit, 76m CPU |
+| L9 system pool fit | requested 55 to 62% CPU and 36 to 40% memory on the three `e2-standard-2` system nodes, nothing Pending (Risk 1 did not occur) |
+| M1-L8 Cilium policy | one CNP, `selfheal/selfheal-policy`, namespaced to `selfheal`; nothing selects `selfheal-m1` or the Alertmanager webhook path |
+
+| | Baseline | Hardened |
+|---|---|---|
+| Verdict | impact | healed |
+| Pod unready after the fault (as read by the runner) | 6.7 s | 2.1 s |
+| Alert firing after the fault | 71.9 s | 72.8 s |
+| Alertmanager received it | yes | yes |
+| Route loaded in Alertmanager | no | yes |
+| Page delivered | none in 150 s | 75.2 s from the pod logs, 72.8 s at loop resolution (bound 120 s) |
+| Dashboard | found, 5 panels, none empty | found, 5 panels, none empty |
+| Resolved notification | none | 16.8 s after the restore |
+| Loop passes, mean and max period | 43, 3.5 s and 7.1 s | 15, 4.7 s and 5.3 s |
+| Failed in-pod reads | 0 | 0 |
+
+Timeline from the pod logs (hardened). Fault at 08:48:11.06, the alert due to fire at 08:49:21.22
+(the page's `startsAt`), the page at the receiver at 08:49:26.25, 75.2 s after the fault. As on
+EKS, Alertmanager received the alert at the `for` boundary, so the 5 s `groupWait` applied. The
+loop value sits 2.4 s under the pod-log value, within one pass, which is the gap the 2026-12-02
+correction closed. The pod clock read 0.4 s from the laptop clock during the session.
+
+Negative proof, `gke-m1-neg1`. The Alertmanager CR was set to `spec.replicas: 0`. Both profiles
+reported `error` ("telemetry not ready: alertmanager_ready"), and the run exited non-zero. The
+in-pod exec succeeded and Prometheus and Grafana read ready, so the error is the Alertmanager
+read alone. Alertmanager was restored and the hardened route reloaded within 12 s.
+
+Not taken. The optional Grafana screenshots, to keep the billed window short.
