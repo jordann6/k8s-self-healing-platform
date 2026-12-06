@@ -98,7 +98,14 @@ if aws eks describe-addon --cluster-name "$cluster" --addon-name aws-guardduty-a
 	aws eks delete-addon --cluster-name "$cluster" --addon-name aws-guardduty-agent >/dev/null
 	echo "  deleted add-on aws-guardduty-agent"
 fi
-vpc="$(aws ec2 describe-vpcs --filters Name=tag:Project,Values=k8s-self-healing-platform --query 'Vpcs[0].VpcId' --output text)"
+# LZ mode (ADR-0029): the cluster ran in the landing zone's prod VPC, so the
+# GuardDuty endpoint is there. It has to go before the LZ workload root is
+# destroyed, or that VPC delete fails on it.
+if [[ "${EKS_NETWORK:-standalone}" == "lz" ]]; then
+	vpc="$(aws ec2 describe-vpcs --filters Name=tag:Name,Values="${LZ_VPC_NAME:-prod-workload}" --query 'Vpcs[0].VpcId' --output text)"
+else
+	vpc="$(aws ec2 describe-vpcs --filters Name=tag:Project,Values=k8s-self-healing-platform --query 'Vpcs[0].VpcId' --output text)"
+fi
 if [[ "$vpc" != "None" && -n "$vpc" ]]; then
 	for ep in $(aws ec2 describe-vpc-endpoints --filters Name=vpc-id,Values="$vpc" \
 		"Name=service-name,Values=com.amazonaws.$r.guardduty-data" --query 'VpcEndpoints[].VpcEndpointId' --output text); do

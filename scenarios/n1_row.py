@@ -1,6 +1,8 @@
 """N1 cross-node WireGuard experiment and pure evidence helpers."""
 from __future__ import annotations
 
+import contextlib
+
 import ipaddress
 import json
 import math
@@ -163,17 +165,31 @@ def label_slot_nodes(h) -> dict[str, str]:
                 for slot in ("client", "server")}
     if len(labelled["client"]) == 1 and len(labelled["server"]) == 1 and labelled["client"] != labelled["server"]:
         return {"client": labelled["client"][0], "server": labelled["server"][0]}
-    nodes = [n["metadata"]["name"] for n in h.kj("get", "nodes", "-l", SYSTEM_NODE_SELECTOR).get("items", [])
+    ready = [n for n in h.kj("get", "nodes", "-l", SYSTEM_NODE_SELECTOR).get("items", [])
              if not any(c.get("type") == "Ready" and c.get("status") != "True"
                         for c in n.get("status", {}).get("conditions", []))]
-    if len(nodes) < 2:
-        raise RuntimeError(f"N1 needs two Ready system nodes, found {len(nodes)}")
-    client, server = sorted(nodes)[:2]
+    if len(ready) < 2:
+        raise RuntimeError(f"N1 needs two Ready system nodes, found {len(ready)}")
+    # Most free pod slots first, then by name. On EKS a t3.large takes 35 pods on ENI
+    # addressing, and each slot needs two (client and denied, or server and capture).
+    client, server = sorted(ready, key=lambda n: (-free_pod_slots(h, n), n["metadata"]["name"]))[:2]
+    client, server = client["metadata"]["name"], server["metadata"]["name"]
+    for name in (client, server):
+        if (free := free_pod_slots(h, h.kj("get", "node", name))) < 2:
+            raise RuntimeError(f"N1 slot node {name} has {free} free pod slots, needs 2")
     for stale in labelled["client"] + labelled["server"]:
         h.k("label", "node", stale, f"{SLOT_LABEL}-")
     h.k("label", "node", client, f"{SLOT_LABEL}=client", "--overwrite", check=True)
     h.k("label", "node", server, f"{SLOT_LABEL}=server", "--overwrite", check=True)
     return {"client": client, "server": server}
+
+
+def free_pod_slots(h, node: dict) -> int:
+    """Allocatable pods minus the pods bound to the node that have not finished."""
+    name = node["metadata"]["name"]
+    allocatable = int(node.get("status", {}).get("allocatable", {}).get("pods", "110"))
+    bound = h.kj("get", "pods", "-A", "--field-selector", f"spec.nodeName={name}").get("items", [])
+    return allocatable - sum(1 for p in bound if p.get("status", {}).get("phase") not in ("Succeeded", "Failed"))
 
 
 def pod(h, app: str, namespace: str | None = None) -> dict[str, Any]:
@@ -271,8 +287,15 @@ def run(h, _lab, profile: str, directory: Path) -> dict:
     thresholds = h.THRESHOLDS[h.TARGET]["N1"]
     datapath = thresholds.get("datapath", "tunnel")
     slots = label_slot_nodes(h) if h.TARGET != "kind" else None
-    client, denied, server = pod(h, "n1-client"), pod(h, "n1-denied"), pod(h, "n1-server")
     capture_namespace = "selfheal-n1-capture"
+
+    def placed():
+        found = (pod(h, "n1-client"), pod(h, "n1-denied"), pod(h, "n1-server"), pod(h, "n1-capture", capture_namespace))
+        return found if all(item.get("count") == 1 and item.get("ip") for item in found) else None
+    # The pods select the slot labels, so on a first labelling they schedule only now.
+    with contextlib.suppress(TimeoutError):
+        h.wait_for(placed, 120, step=3, what="N1 workload placement")
+    client, denied, server = pod(h, "n1-client"), pod(h, "n1-denied"), pod(h, "n1-server")
     capture_pod = pod(h, "n1-capture", capture_namespace)
     if any(item.get("count") != 1 or not item.get("ip")
            for item in (client, denied, server, capture_pod)):

@@ -12,7 +12,11 @@ metadata:
 spec:
   template:
     metadata:
-      labels: {selfheal.lab/nodes: workload}
+      # selfheal.lab/q2 is here, not only set by the Q2 runner, so Karpenter knows
+      # replacement and new nodes carry it. Runner-only labels left q2-target with
+      # no schedulable node in its simulation, which blocked every S5 drift
+      # replacement (eks-lz-full, eks-lz-run2: "2 nodes replaced never").
+      labels: {selfheal.lab/nodes: workload, selfheal.lab/q2: "true"}
     spec:
       nodeClassRef: {group: karpenter.k8s.aws, kind: EC2NodeClass, name: workload}
       taints:

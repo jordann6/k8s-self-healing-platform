@@ -24,6 +24,11 @@ region="$(tfo region)"
 export AWS_PROFILE="$LAB_PROFILE" AWS_REGION="$region"
 NS=db-bootstrap
 POSTGRES_IMAGE="public.ecr.aws/docker/library/postgres:17-alpine"
+# LZ mode: the firewall blocks public.ecr.aws, so use the PostgreSQL image the
+# lab already mirrors for the app (same psql client). Found on the first LZ session.
+if [[ "${EKS_NETWORK:-standalone}" == "lz" ]]; then
+	POSTGRES_IMAGE="$(tfo mirror_registry)/docker.io/library/postgres:$(grep -oE 'postgres:[^[:space:]]+' "$root/infra/aws/lz/mirror-images.txt" | head -1 | cut -d: -f2)"
+fi
 
 kubectl -n selfheal create configmap db-endpoint --from-literal=DB_HOST="$db_host" \
 	--from-literal=DB_PORT=5432 --from-literal=DB_NAME=selfheal --dry-run=client -o yaml | kubectl apply -f - >/dev/null

@@ -516,11 +516,26 @@ def argo_sync(app: str) -> None:
 # --------------------------------------------------------------------------- #
 
 
+def lz_post_renderer() -> list[str]:
+    """Helm args that route a chart upgrade through the LZ image mirror, or none outside LZ mode.
+
+    LZ mode (ADR-0029) is detected the same way the k6 swap is: eks-images writes K6_IMAGE only
+    when network_mode is lz, as <registry>/selfheal/mirror/docker.io/grafana/k6:<tag>. Without the
+    post-renderer an upgrade puts upstream references back, and the firewall blocks the pull."""
+    k6 = ROOT / "gitops" / "targets" / TARGET / "generated" / "K6_IMAGE"
+    if TARGET != "eks" or not k6.exists():
+        return []
+    os.environ["LZ_MIRROR_REGISTRY"] = k6.read_text().strip().split("/docker.io/")[0]
+    if "selfheal-lz-mirror" not in sh(["helm", "plugin", "list"], check=True).stdout:
+        sh(["helm", "plugin", "install", str(ROOT / "platform" / "eks-lz" / "helm-mirror")], check=True)
+    return ["--post-renderer", "selfheal-lz-mirror"]
+
+
 def apply_profile(lab: Lab, profile: str) -> None:
     log(f"profile -> {profile}")
     sh(["helm", "upgrade", "falco-talon", "falcosecurity/falco-talon", "--version", TALON_VERSION, "-n", "falco",
         "--reuse-values", "--set-file", f"config.rulesOverride={ROOT / 'platform' / 'talon' / (profile + '.yaml')}",
-        "--wait", "--timeout", "3m"], timeout=240, check=True)
+        *lz_post_renderer(), "--wait", "--timeout", "3m"], timeout=240, check=True)
     k("-n", "falco", "rollout", "status", "deploy/falco-talon", "--timeout=120s", timeout=150, check=True)
     apps, workload = (f"apps/{profile}", f"profiles/{profile}") if TARGET == "kind" else \
         (f"targets/{TARGET}/apps/{profile}", f"targets/{TARGET}/{profile}")
@@ -1639,7 +1654,7 @@ def apply_n1_profile(profile: str) -> None:
     # CNI settings with kind's defaults (ADR-0023 decision 6).
     value_args = [arg for path in n1_row.value_files(ROOT, TARGET, profile) for arg in ("-f", str(path))]
     result = sh(["helm", "upgrade", "cilium", "cilium/cilium", "--version", "1.20.4",
-                 "-n", "kube-system", *value_args, "--wait", "--timeout", "10m"], timeout=660)
+                 "-n", "kube-system", *value_args, *lz_post_renderer(), "--wait", "--timeout", "10m"], timeout=660)
     if result.returncode != 0:
         raise RuntimeError(f"N1 Cilium profile failed: {(result.stderr or result.stdout).strip()[-500:]}")
     # The Cilium chart updates cilium-config without changing the DaemonSet pod
@@ -1999,7 +2014,7 @@ def alerts_fired(lab: Lab, since: float) -> list[str]:
 
 
 def main() -> int:
-    global TARGET, ROWS, Q1_IMAGE, Q2_IMAGE
+    global TARGET, ROWS, Q1_IMAGE, Q2_IMAGE, K6_IMAGE
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", choices=sorted(ROWS_BY_TARGET), default="kind")
     ap.add_argument("--run-id")
@@ -2013,6 +2028,10 @@ def main() -> int:
         qworker = ROOT / "gitops" / "targets" / TARGET / "generated" / "QWORKER_IMAGE"
         # GKE builds no Q1 image (ADR-0027, Scope).
         Q1_IMAGE = qworker.read_text().strip() if qworker.exists() else Q1_IMAGE
+        # LZ mode (ADR-0029): k6 comes from the ECR mirror, the only registry the nodes reach.
+        k6 = ROOT / "gitops" / "targets" / TARGET / "generated" / "K6_IMAGE"
+        if k6.exists():
+            K6_IMAGE = k6.read_text().strip()
     args.run_id = args.run_id or dt.datetime.now().strftime(f"{TARGET}-%Y%m%d-%H%M%S")
     # Rows are case-sensitive only in S1b; accept any case on the command line.
     known = ROWS + FOCUSED_ONLY_ROWS.get(TARGET, [])

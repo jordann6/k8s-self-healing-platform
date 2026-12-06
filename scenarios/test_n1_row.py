@@ -224,19 +224,26 @@ class HelmValues(unittest.TestCase):
 
 
 class SlotNodes(unittest.TestCase):
-    def harness(self, labelled=None, system=("sys-b", "sys-a", "sys-c"), ready=True):
+    def harness(self, labelled=None, system=("sys-b", "sys-a", "sys-c"), ready=True, busy=None):
         labelled = labelled or {}
+        busy = busy or {}
         calls = []
 
         class H:
             @staticmethod
             def kj(*args):
+                if args[:2] == ("get", "pods"):
+                    node = args[-1].split("=", 1)[1]
+                    return {"items": [{"status": {"phase": "Running"}}] * busy.get(node, 0)}
+                if args[:2] == ("get", "node"):
+                    return {"metadata": {"name": args[2]}, "status": {"allocatable": {"pods": "35"}}}
                 selector = args[args.index("-l") + 1]
                 if selector.startswith(SLOT_LABEL):
                     slot = selector.split("=")[1]
                     return {"items": [{"metadata": {"name": n}} for n in labelled.get(slot, [])]}
                 status = {"conditions": [{"type": "Ready", "status": "True" if ready else "False"}]}
-                return {"items": [{"metadata": {"name": n}, "status": status} for n in system]}
+                return {"items": [{"metadata": {"name": n}, "status": {**status, "allocatable": {"pods": "35"}}}
+                                  for n in system]}
 
             @staticmethod
             def k(*args, **_kwargs):
@@ -269,6 +276,15 @@ class SlotNodes(unittest.TestCase):
         h, calls = self.harness({"client": ["a"], "server": ["a"]})
         self.assertEqual(label_slot_nodes(h), {"client": "sys-a", "server": "sys-b"})
         self.assertIn(("label", "node", "a", f"{SLOT_LABEL}-"), calls)
+
+    def test_nodes_with_free_pod_slots_win_over_name_order(self):
+        h, calls = self.harness(busy={"sys-a": 35, "sys-b": 20})
+        self.assertEqual(label_slot_nodes(h), {"client": "sys-c", "server": "sys-b"})
+
+    def test_a_full_pair_is_an_error_not_a_stuck_pod(self):
+        h, _ = self.harness(system=("sys-a", "sys-b"), busy={"sys-a": 35, "sys-b": 34})
+        with self.assertRaises(RuntimeError):
+            label_slot_nodes(h)
 
 
 if __name__ == "__main__":
