@@ -1,5 +1,5 @@
 # EKS, baseline: the shared baseline profile plus what only exists on EKS. Compare with
-# ../hardened: nodepool.yaml, dbprobe.yaml are
+# ../hardened: nodepool.yaml, dbprobe.yaml, colocate.yaml are
 # the EKS-only part of the difference between the runs.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -13,3 +13,6 @@ components:
   - ../common
   # Written by `make eks-images` (ECR repository and git SHA tag), not committed.
   - ../generated
+patches:
+  - target: {group: argoproj.io, kind: Rollout, name: web}
+    path: colocate.yaml

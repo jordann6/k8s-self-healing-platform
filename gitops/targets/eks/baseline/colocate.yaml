@@ -1,0 +1,25 @@
+# Row A4, baseline: all three web replicas on ONE node, every run.
+#
+# Ported from ../../aks/baseline/colocate.yaml. EKS had no baseline placement
+# rule, so whether a node kill hit one replica or all three depended on where
+# Karpenter put them: eks-run2 INCONCLUSIVE, eks-run3 impact at 1.69% by luck,
+# eks-lz-full and eks-lz-run2 no-impact (one web pod on the killed node, 0.14%).
+# Co-locating makes the baseline the common bin-packed first deployment.
+#
+# The affinity selects a label only baseline pods carry, not just app=web:
+# right after a switch from the hardened profile, its spread pods still exist
+# (maxSurge 1 replaces one pod at a time), and an app=web selector would let
+# new pods join any of them. With no baseline pod yet, the first one is
+# allowed anywhere ("the first in a series that have affinity to themselves",
+# Kubernetes docs, Assigning Pods to Nodes) and the rest follow it.
+- op: add
+  path: /spec/template/metadata/labels/lab~1placement
+  value: colocated
+- op: add
+  path: /spec/template/spec/affinity
+  value:
+    podAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels: {app: web, lab/placement: colocated}
