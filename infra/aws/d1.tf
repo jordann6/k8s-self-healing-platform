@@ -13,6 +13,9 @@ variable "d1_store_bucket" {
 locals {
   d1_enabled = var.d1_store_bucket != ""
 
+  # A third system node when D1 is on (see var.system_node_count).
+  system_node_count = coalesce(var.system_node_count, local.d1_enabled ? 3 : 2)
+
   # role key => service account in the D1 namespaces. Both identities read and
   # write the one bucket and can never delete (ADR-0022 decision 5).
   d1_pod_roles = local.d1_enabled ? {

@@ -356,6 +356,14 @@ def write_store_record(h: Any, store: dict[str, str], backup: dict[str, Any]) ->
 
 def _replace_source_data(h: Any) -> dict[str, Any]:
     started = h.now()
+    # On the clouds selfheal-root owns the selfheal-d1 Application and self-heals it, so a pause
+    # on selfheal-d1 alone is reverted within seconds and the StatefulSet comes back while the
+    # claim is being deleted. Pause the root first, then D1; restore D1, then the root.
+    auto = {"automated": {"prune": True, "selfHeal": True}}
+    root = bool(h.kj("-n", "argocd", "get", "application", "selfheal-root").get("metadata"))
+    if root:
+        h.k("-n", "argocd", "patch", "application", "selfheal-root", "--type", "merge",
+            "-p", json.dumps({"spec": {"syncPolicy": {"automated": None}}}), check=True)
     h.k("-n", "argocd", "patch", "application", "selfheal-d1", "--type", "merge",
         "-p", json.dumps({"spec": {"syncPolicy": {"automated": None}}}), check=True)
     try:
@@ -366,9 +374,10 @@ def _replace_source_data(h: Any) -> dict[str, Any]:
         storage_released = h.now()
     finally:
         h.k("-n", "argocd", "patch", "application", "selfheal-d1", "--type", "merge",
-            "-p", json.dumps({"spec": {"syncPolicy": {"automated": {
-                "prune": True, "selfHeal": True,
-            }}}}), check=True)
+            "-p", json.dumps({"spec": {"syncPolicy": auto}}), check=True)
+        if root:
+            h.k("-n", "argocd", "patch", "application", "selfheal-root", "--type", "merge",
+                "-p", json.dumps({"spec": {"syncPolicy": auto}}), check=True)
     h.refresh("selfheal-d1")
     h.wait_for(lambda: h.k("-n", SOURCE_NS, "rollout", "status", "statefulset/d1-source",
                            "--timeout=10s", timeout=15).returncode == 0,

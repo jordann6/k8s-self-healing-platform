@@ -114,9 +114,9 @@ module "eks" {
     system = {
       ami_type       = "AL2023_x86_64_STANDARD"
       instance_types = [var.system_instance_type]
-      min_size       = 2
-      max_size       = 2
-      desired_size   = 2
+      min_size       = local.system_node_count
+      max_size       = local.system_node_count
+      desired_size   = local.system_node_count
       capacity_type  = "ON_DEMAND"
 
       # Node pool label; pods use their own lab/pool label for Service

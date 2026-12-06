@@ -4,6 +4,10 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../../../d1/base
+# LZ mode (ADR-0029): the generated component moves PostgreSQL to the ECR mirror,
+# because the firewall blocks Docker Hub. Standalone it only renames lab images.
+components:
+  - ../../generated
 patches:
   - target: {kind: ConfigMap, name: d1-profile}
     patch: |-
@@ -15,3 +19,9 @@ patches:
       - op: add
         path: /spec/volumeClaimTemplates/0/spec/storageClassName
         value: gp3
+      # The databases run on Karpenter workload nodes, not the system pool, which is
+      # sized for platform pods (t3.large tops out at 35 pods on ENI addressing).
+      - op: add
+        path: /spec/template/spec/tolerations
+        value:
+          - {key: selfheal.lab/workload, operator: Exists, effect: NoSchedule}

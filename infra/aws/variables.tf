@@ -87,6 +87,12 @@ variable "vpc_cidr" {
   default     = "10.30.0.0/16"
 }
 
+variable "system_node_count" {
+  description = "System nodes. Null picks 3 when row D1 is on and 2 otherwise: the EBS CSI pods D1 brings fill both t3.large nodes to their 35-pod ENI limit, and the runner's load jobs land there."
+  type        = number
+  default     = null
+}
+
 variable "system_instance_type" {
   description = "Instance type for the two system nodes (platform charts, Karpenter). Workload nodes come from Karpenter."
   type        = string
