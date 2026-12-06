@@ -1999,7 +1999,7 @@ def alerts_fired(lab: Lab, since: float) -> list[str]:
 
 
 def main() -> int:
-    global TARGET, ROWS, Q1_IMAGE, Q2_IMAGE
+    global TARGET, ROWS, Q1_IMAGE, Q2_IMAGE, K6_IMAGE
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", choices=sorted(ROWS_BY_TARGET), default="kind")
     ap.add_argument("--run-id")
@@ -2013,6 +2013,10 @@ def main() -> int:
         qworker = ROOT / "gitops" / "targets" / TARGET / "generated" / "QWORKER_IMAGE"
         # GKE builds no Q1 image (ADR-0027, Scope).
         Q1_IMAGE = qworker.read_text().strip() if qworker.exists() else Q1_IMAGE
+        # LZ mode (ADR-0029): k6 comes from the ECR mirror, the only registry the nodes reach.
+        k6 = ROOT / "gitops" / "targets" / TARGET / "generated" / "K6_IMAGE"
+        if k6.exists():
+            K6_IMAGE = k6.read_text().strip()
     args.run_id = args.run_id or dt.datetime.now().strftime(f"{TARGET}-%Y%m%d-%H%M%S")
     # Rows are case-sensitive only in S1b; accept any case on the command line.
     known = ROWS + FOCUSED_ONLY_ROWS.get(TARGET, [])

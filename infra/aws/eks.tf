@@ -24,9 +24,22 @@ module "eks" {
 
   # Public endpoint scoped to the operator's /32 for the runner; private
   # endpoint for the R2 responder Lambda, which runs in the private subnets.
-  endpoint_public_access       = true
+  endpoint_public_access       = !local.lz
   endpoint_public_access_cidrs = var.cluster_public_access_cidrs
   endpoint_private_access      = true
+
+  # LZ mode: the endpoint is private only, and the operator reaches it through
+  # the SSM tunnel instance (lz.tf, ADR-0029 D3). Only that instance gets 443.
+  security_group_additional_rules = local.lz ? {
+    ingress_tunnel = {
+      description              = "HTTPS from the SSM tunnel instance"
+      protocol                 = "tcp"
+      from_port                = 443
+      to_port                  = 443
+      type                     = "ingress"
+      source_security_group_id = aws_security_group.tunnel[0].id
+    }
+  } : {}
 
   authentication_mode                      = "API"
   enable_cluster_creator_admin_permissions = true
@@ -37,8 +50,8 @@ module "eks" {
   enabled_log_types                      = ["audit", "authenticator"]
   cloudwatch_log_group_retention_in_days = 14
 
-  vpc_id     = module.vpc.vpc_id
-  subnet_ids = module.vpc.private_subnets
+  vpc_id     = local.vpc_id
+  subnet_ids = local.private_subnet_ids
 
   # Module v21 creates the cluster with bootstrap_self_managed_addons = false,
   # so nothing installs the VPC CNI, kube-proxy or CoreDNS unless they are

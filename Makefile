@@ -483,6 +483,7 @@ test: ## Unit-test the runner's honesty rules and the R2 responders' refusals (n
 	cd infra/aws/responder && python3 -m unittest -v test_handler
 	cd app/r2worker && python3 -m unittest -v test_worker
 	cd app/qworker && python3 -m unittest -v test_worker
+	cd platform/eks-lz/helm-mirror && python3 -m unittest -v test_rewrite
 	cd app/q2 && python3 -m unittest -v test_app
 	cd app/q3 && python3 -m unittest -v test_app
 	cd app/n1 && python3 -m unittest -v test_app
@@ -544,6 +545,14 @@ check: test eks-check aks-check gke-check d1-store-check ## Static checks: every
 
 TFA := AWS_PROFILE=$(MGMT_PROFILE) terraform -chdir=$(CURDIR)/infra/aws
 MY_IP_CIDRS = -var='cluster_public_access_cidrs=["'"$$(curl -4 -s ifconfig.me)"'/32"]'
+# EKS_NETWORK=lz lands the cluster in the AWS landing zone's prod VPC (ADR-0029):
+# private API endpoint, so no /32 to scope, and images from the ECR mirror.
+EKS_NETWORK ?= standalone
+ifeq ($(EKS_NETWORK),lz)
+EKS_NET_VARS = -var=network_mode=lz
+else
+EKS_NET_VARS = $(MY_IP_CIDRS)
+endif
 CHART_VERSIONS = CILIUM_VERSION=$(strip $(CILIUM_VERSION)) KARPENTER_VERSION=$(strip $(KARPENTER_VERSION)) \
 	METRICS_SERVER_VERSION=$(strip $(METRICS_SERVER_VERSION)) KPS_VERSION=$(strip $(KPS_VERSION)) \
 	CERT_MANAGER_VERSION=$(strip $(CERT_MANAGER_VERSION)) ESO_VERSION=$(strip $(ESO_VERSION)) \
@@ -552,7 +561,7 @@ CHART_VERSIONS = CILIUM_VERSION=$(strip $(CILIUM_VERSION)) KARPENTER_VERSION=$(s
 	TALON_VERSION=$(strip $(TALON_VERSION)) FALCO_VERSION=$(strip $(FALCO_VERSION)) \
 	KEDA_VERSION=$(strip $(KEDA_VERSION)) VPA_VERSION=$(strip $(VPA_VERSION)) \
 	KYVERNO_VERSION=$(strip $(KYVERNO_VERSION)) ENVOY_GATEWAY_VERSION=$(strip $(ENVOY_GATEWAY_VERSION))
-EKS_ENV = MGMT_PROFILE=$(MGMT_PROFILE) LAB_PROFILE=$(LAB_PROFILE) KUBECONFIG=$(CURDIR)/.kube/eks
+EKS_ENV = MGMT_PROFILE=$(MGMT_PROFILE) LAB_PROFILE=$(LAB_PROFILE) KUBECONFIG=$(CURDIR)/.kube/eks EKS_NETWORK=$(EKS_NETWORK)
 
 .PHONY: eks-check
 eks-check: ## Terraform gates (no credentials): fmt, validate, tflint, checkov, trivy, conftest
@@ -575,8 +584,8 @@ eks-cost: ## Infracost estimate of the full stack (before any live session)
 	infracost scan infra/aws && infracost inspect --group-by resource
 
 .PHONY: eks-preflight
-eks-preflight: ## Read-only checks: accounts, Config recorder, GuardDuty admin, leftovers, quota, IPv4
-	scripts/eks-preflight.sh
+eks-preflight: ## Read-only checks: accounts, Config recorder, GuardDuty admin, leftovers, quota, IPv4 (EKS_NETWORK=lz: the LZ prod network)
+	EKS_NETWORK=$(EKS_NETWORK) scripts/eks-preflight.sh
 
 # --- D1 WORM stores (ADR-0022). Their own roots, planned and applied by hand, because the
 # S3 COMPLIANCE default and the Azure Locked policy cannot be undone. Read each plan.
@@ -622,8 +631,22 @@ d1-store-check: ## Terraform gates for both WORM store roots (no credentials)
 eks-plan: eks-preflight ## Write infra/aws/tfplan (API scoped to your IPv4 /32) and print the apply command
 	infra/aws/rotation/build.sh
 	$(TFA) init -input=false
-	$(TFA) plan -input=false -out=tfplan $(MY_IP_CIDRS) $(EKS_PLAN_ARGS)
+	$(TFA) plan -input=false -out=tfplan $(EKS_NET_VARS) $(EKS_PLAN_ARGS)
 	@echo; echo "Read the plan, then run:  AWS_PROFILE=$(MGMT_PROFILE) terraform -chdir=$(CURDIR)/infra/aws apply $(CURDIR)/infra/aws/tfplan"
+
+# --- LZ mode (ADR-0029) --------------------------------------------------------
+.PHONY: eks-lz-images
+eks-lz-images: ## LZ mode: render every chart and rewrite infra/aws/lz/mirror-images.txt (no credentials; CHECK=1 only diffs)
+	$(CHART_VERSIONS) K6_IMAGE=$(strip $(K6_IMAGE)) RABBITMQ_IMAGE=$(strip $(RABBITMQ_IMAGE)) \
+		POSTGRES_VERSION=$(strip $(POSTGRES_VERSION)) scripts/eks-lz-images.sh
+
+.PHONY: eks-lz-mirror
+eks-lz-mirror: ## LZ mode, after the apply: copy every listed image into the ECR mirror (crane, whole indexes, digests kept)
+	$(EKS_ENV) scripts/eks-lz-mirror.sh
+
+.PHONY: eks-lz-tunnel
+eks-lz-tunnel: ## LZ mode: SSM port forward to the private API endpoint and a kubeconfig that uses it (runs until Ctrl-C)
+	$(EKS_ENV) scripts/eks-lz-tunnel.sh
 
 .PHONY: eks-platform
 eks-platform: ## Kubeconfig, Cilium ENI, Karpenter, platform charts, responder RBAC (after the apply)
@@ -646,7 +669,7 @@ eks-up: eks-platform eks-images eks-bootstrap ## Everything after the apply, in 
 
 .PHONY: eks-runtime-off-plan
 eks-runtime-off-plan: ## Teardown 1 of 4: plan turning GuardDuty Runtime Monitoring off, print the apply command
-	$(TFA) plan -input=false -out=runtime-off.tfplan -var=runtime_monitoring=false $(MY_IP_CIDRS)
+	$(TFA) plan -input=false -out=runtime-off.tfplan -var=runtime_monitoring=false $(EKS_NET_VARS)
 	@echo; echo "Read the plan, then run:  AWS_PROFILE=$(MGMT_PROFILE) terraform -chdir=$(CURDIR)/infra/aws apply $(CURDIR)/infra/aws/runtime-off.tfplan"
 	@echo "Then:  make eks-predestroy"
 
@@ -657,7 +680,7 @@ eks-predestroy: ## Teardown 2 of 4: Karpenter nodes, protection, Cilium, GuardDu
 .PHONY: eks-destroy-plan
 eks-destroy-plan: ## Teardown 3 of 4: write infra/aws/destroy.tfplan and print the command
 	infra/aws/rotation/build.sh >/dev/null
-	$(TFA) plan -destroy -input=false -out=destroy.tfplan -var=runtime_monitoring=false $(MY_IP_CIDRS)
+	$(TFA) plan -destroy -input=false -out=destroy.tfplan -var=runtime_monitoring=false $(EKS_NET_VARS)
 	@echo; echo "Read the plan, then run:  AWS_PROFILE=$(MGMT_PROFILE) terraform -chdir=$(CURDIR)/infra/aws apply $(CURDIR)/infra/aws/destroy.tfplan"
 	@echo "Then:  make eks-verify-gone"
 

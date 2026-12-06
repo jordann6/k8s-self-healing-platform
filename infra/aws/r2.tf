@@ -118,7 +118,7 @@ data "archive_file" "responder" {
 resource "aws_security_group" "responder" {
   name        = "${local.name}-responder"
   description = "R2 responder function: HTTPS to the EKS API and AWS APIs"
-  vpc_id      = module.vpc.vpc_id
+  vpc_id      = local.vpc_id
 
   egress {
     #checkov:skip=CKV_AWS_382:The responder calls the EKS private endpoint and public AWS APIs (EKS, IAM, Logs, SSM, S3) through the NAT gateway.
@@ -237,7 +237,7 @@ resource "aws_lambda_function" "responder" {
   }
 
   vpc_config {
-    subnet_ids         = module.vpc.private_subnets
+    subnet_ids         = local.private_subnet_ids
     security_group_ids = [aws_security_group.responder.id]
   }
 

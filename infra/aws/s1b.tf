@@ -33,13 +33,13 @@ locals {
 
 resource "aws_db_subnet_group" "this" {
   name       = local.name
-  subnet_ids = module.vpc.private_subnets
+  subnet_ids = local.db_subnet_ids
 }
 
 resource "aws_security_group" "db" {
   name        = "${local.name}-db"
   description = "PostgreSQL from the cluster nodes and the rotation function only"
-  vpc_id      = module.vpc.vpc_id
+  vpc_id      = local.vpc_id
 
   ingress {
     description     = "PostgreSQL from nodes (pod ENIs carry the node group under Cilium ENI IPAM)"
@@ -143,14 +143,14 @@ resource "aws_secretsmanager_secret" "db_app" {
 resource "aws_security_group" "rotation" {
   name        = "${local.name}-rotation"
   description = "Rotation function: PostgreSQL in the VPC and HTTPS out for the Secrets Manager and RDS APIs"
-  vpc_id      = module.vpc.vpc_id
+  vpc_id      = local.vpc_id
 
   egress {
     description = "PostgreSQL inside the lab VPC"
     from_port   = local.db_port
     to_port     = local.db_port
     protocol    = "tcp"
-    cidr_blocks = [var.vpc_cidr]
+    cidr_blocks = [local.vpc_cidr]
   }
 
   egress {
@@ -279,7 +279,7 @@ resource "aws_lambda_function" "rotation" {
   memory_size      = 256
 
   vpc_config {
-    subnet_ids         = module.vpc.private_subnets
+    subnet_ids         = local.private_subnet_ids
     security_group_ids = [aws_security_group.rotation.id]
   }
 

@@ -1,0 +1,11 @@
+# LZ mode only (ADR-0029). falcoctl would download the container plugin and the
+# rules from ghcr.io at pod start, which the LZ firewall blocks. The Falco image
+# already ships both (/usr/share/falco/plugins/libcontainer.so and
+# /etc/falco/falco_rules.yaml, checked in falcosecurity/falco:0.45.2), so the
+# downloads are switched off instead of mirrored.
+falcoctl:
+  artifact:
+    install:
+      enabled: false
+    follow:
+      enabled: false

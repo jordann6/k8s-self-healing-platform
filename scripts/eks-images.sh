@@ -105,6 +105,21 @@ images:
     newName: $(repo g1)
     newTag: $sha
 EOF
+# LZ mode (ADR-0029): the third-party images in Git (Q1's broker, D1's
+# PostgreSQL) and the runner's k6 job come from the ECR mirror, which
+# make eks-lz-mirror filled. The tags stay the ones Git pins.
+rm -f "$gen/K6_IMAGE"
+if [[ "$(AWS_PROFILE="$MGMT_PROFILE" terraform -chdir="$root/infra/aws" output -raw network_mode)" == "lz" ]]; then
+	mirror="$(AWS_PROFILE="$MGMT_PROFILE" terraform -chdir="$root/infra/aws" output -raw mirror_registry)"
+	cat >>"$gen/kustomization.yaml" <<EOF
+  - name: postgres
+    newName: $mirror/docker.io/library/postgres
+  - name: rabbitmq
+    newName: $mirror/docker.io/library/rabbitmq
+EOF
+	k6="$(grep -o 'grafana/k6:[^" ]*' "$root/scenarios/run.py" | head -1)"
+	printf '%s/docker.io/%s\n' "$mirror" "$k6" >"$gen/K6_IMAGE"
+fi
 printf '%s\n' "$sha" >"$gen/IMAGE_SHA"
 printf '%s:%s\n' "$(repo gitserver)" "$sha" >"$gen/GITSERVER_IMAGE"
 printf '%s:%s\n' "$(repo qworker)" "$sha" >"$gen/QWORKER_IMAGE"

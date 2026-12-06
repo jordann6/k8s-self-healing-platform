@@ -79,3 +79,28 @@ output "runner" {
     evidence_bucket      = module.evidence_bucket.s3_bucket_id
   }
 }
+
+output "network_mode" {
+  description = "standalone or lz (ADR-0029)."
+  value       = var.network_mode
+}
+
+output "node_subnet_ids" {
+  description = "Subnets the workload EC2NodeClass selects by ID in LZ mode (the lab never tags LZ subnets)."
+  value       = local.private_subnet_ids
+}
+
+output "cluster_endpoint" {
+  description = "API server endpoint. In LZ mode it is private: reach it through make eks-lz-tunnel."
+  value       = module.eks.cluster_endpoint
+}
+
+output "tunnel_instance_id" {
+  description = "SSM tunnel host in LZ mode, empty in standalone mode."
+  value       = local.lz ? aws_instance.tunnel[0].id : ""
+}
+
+output "mirror_registry" {
+  description = "Registry and prefix the Helm post-renderer rewrites third-party images to in LZ mode."
+  value       = local.lz ? "${local.account_id}.dkr.ecr.${var.region}.amazonaws.com/${local.name}/mirror" : ""
+}

@@ -126,3 +126,31 @@ variable "db_instance_class" {
   type        = string
   default     = "db.t4g.micro"
 }
+
+variable "network_mode" {
+  description = <<-EOT
+    standalone builds the lab's own VPC (NAT, SSM endpoints, public API endpoint
+    scoped to one /32). lz lands the cluster in the AWS landing zone's prod VPC:
+    no NAT, egress through the TGW and Network Firewall, private API endpoint
+    reached through an SSM tunnel, images from the ECR mirror (ADR-0029).
+  EOT
+  type        = string
+  default     = "standalone"
+
+  validation {
+    condition     = contains(["standalone", "lz"], var.network_mode)
+    error_message = "network_mode must be standalone or lz."
+  }
+}
+
+variable "lz_vpc_name" {
+  description = "Name tag of the landing zone's prod VPC (aws-landing-zone workload/vpc.tf)."
+  type        = string
+  default     = "prod-workload"
+}
+
+variable "tunnel_instance_type" {
+  description = "Instance type of the SSM tunnel host in LZ mode (x86, the LZ allows AL2023 x86_64 images only)."
+  type        = string
+  default     = "t3.nano"
+}

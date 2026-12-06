@@ -28,24 +28,48 @@ export AWS_PROFILE="$LAB_PROFILE" AWS_REGION="$region"
 # -f flags for a chart: the shared values, then the EKS override if one exists.
 # Word-split on purpose (macOS ships bash 3.2, no mapfile); the guard below
 # keeps the repo path free of spaces.
+lz=false
+[[ "$(out network_mode)" == "lz" ]] && lz=true
 values() {
 	printf -- '-f %s' "$root/platform/$1.yaml"
 	[[ -f "$root/platform/eks/$1.yaml" ]] && printf -- ' -f %s' "$root/platform/eks/$1.yaml"
+	$lz && [[ -f "$root/platform/eks-lz/$1.yaml" ]] && printf -- ' -f %s' "$root/platform/eks-lz/$1.yaml"
 	return 0
 }
 [[ "$root" != *" "* ]] || { echo "eks-platform: the repo path must not contain spaces" >&2; exit 1; }
 
-echo "eks-platform: kubeconfig"
-mkdir -p "$(dirname "$KUBECONFIG")"
-aws eks update-kubeconfig --name "$cluster" --region "$region" --kubeconfig "$KUBECONFIG" --alias selfheal-eks >/dev/null
-kubectl version --request-timeout=15s >/dev/null
+# LZ mode (ADR-0029): the API endpoint is private and every third-party image
+# comes from the ECR mirror. The kubeconfig points at the SSM tunnel, the mirror
+# is filled first, and every chart goes through the post-renderer that rewrites
+# image references to it. Empty in standalone mode.
+pr=""
+if $lz; then
+	echo "eks-platform: LZ mode, kubeconfig through the SSM tunnel"
+	"$root/scripts/eks-lz-tunnel.sh" --kubeconfig-only
+	kubectl version --request-timeout=15s >/dev/null || {
+		echo "eks-platform: no API server. Start make eks-lz-tunnel EKS_NETWORK=lz in another terminal first." >&2
+		exit 1
+	}
+	echo "eks-platform: image mirror"
+	"$root/scripts/eks-lz-mirror.sh"
+	helm plugin list | grep -q '^selfheal-lz-mirror' || helm plugin install "$root/platform/eks-lz/helm-mirror" >/dev/null
+	LZ_MIRROR_REGISTRY="$(out mirror_registry)"
+	export LZ_MIRROR_REGISTRY
+	pr="--post-renderer selfheal-lz-mirror"
+else
+	echo "eks-platform: kubeconfig"
+	mkdir -p "$(dirname "$KUBECONFIG")"
+	aws eks update-kubeconfig --name "$cluster" --region "$region" --kubeconfig "$KUBECONFIG" --alias selfheal-eks >/dev/null
+	kubectl version --request-timeout=15s >/dev/null
+fi
 
 echo "eks-platform: Cilium (ENI mode)"
 # aws-node stays installed but can never schedule: no node carries this label.
 kubectl -n kube-system patch daemonset aws-node --type=strategic \
 	-p '{"spec":{"template":{"spec":{"nodeSelector":{"io.cilium/aws-node-enabled":"true"}}}}}' >/dev/null
 make -C "$root" --no-print-directory repos
-helm upgrade --install cilium cilium/cilium --version "$CILIUM_VERSION" -n kube-system \
+# shellcheck disable=SC2086
+helm upgrade --install cilium cilium/cilium --version "$CILIUM_VERSION" -n kube-system $pr \
 	-f "$root/cilium/values.yaml" -f "$root/cilium/values-eks.yaml" >/dev/null
 cilium status --wait --wait-duration 6m >/dev/null
 # Pods that started before Cilium (CoreDNS, any add-on) hold VPC CNI
@@ -60,7 +84,8 @@ kubectl get pods -A -o json | jq -r '.items[] | select(.spec.hostNetwork != true
 "$root/cilium/readiness-gate.sh"
 
 echo "eks-platform: Karpenter $KARPENTER_VERSION"
-helm upgrade --install karpenter oci://public.ecr.aws/karpenter/karpenter --version "$KARPENTER_VERSION" \
+# shellcheck disable=SC2086
+helm upgrade --install karpenter oci://public.ecr.aws/karpenter/karpenter --version "$KARPENTER_VERSION" $pr \
 	-n kube-system -f "$root/platform/eks/karpenter.yaml" \
 	--set "settings.clusterName=$cluster" \
 	--set "settings.interruptionQueue=$(outj karpenter | jq -r .queue_name)" --wait >/dev/null
@@ -76,7 +101,15 @@ previous="$(tail -2 <<<"$releases" | head -1)"
 echo "eks-platform: workload nodes on al2023@$previous (newest: $(tail -1 <<<"$releases"))"
 KARPENTER_NODE_ROLE="$(outj karpenter | jq -r .node_role_name)" CLUSTER_NAME="$cluster" \
 	AMI_ALIAS="al2023@$previous" COST_CENTER="${COST_CENTER:-cc-1010}" \
-	envsubst <"$root/cluster/karpenter/ec2nodeclass.yaml.tmpl" | kubectl apply -f - >/dev/null
+	envsubst <"$root/cluster/karpenter/ec2nodeclass.yaml.tmpl" >"$root/.kube/ec2nodeclass.yaml"
+# LZ mode selects the LZ node subnets by ID: the lab never tags LZ-owned subnets.
+if $lz; then
+	kubectl apply --dry-run=client -o json -f "$root/.kube/ec2nodeclass.yaml" |
+		jq --argjson ids "$(outj node_subnet_ids)" '.spec.subnetSelectorTerms = [$ids[] | {id: .}]' |
+		kubectl apply -f - >/dev/null
+else
+	kubectl apply -f "$root/.kube/ec2nodeclass.yaml" >/dev/null
+fi
 
 echo "eks-platform: namespaces and the responder's RBAC"
 kubectl apply -f "$root/bootstrap/namespaces.yaml" >/dev/null
@@ -93,7 +126,8 @@ install() { # release chart version namespace [extra helm args...]
 	local rel="$1" chart="$2" ver="$3" ns="$4"
 	shift 4
 	echo "  $rel"
-	helm upgrade --install "$rel" "$chart" --version "$ver" -n "$ns" --create-namespace "$@" --wait --timeout 10m >/dev/null
+	# shellcheck disable=SC2086
+	helm upgrade --install "$rel" "$chart" --version "$ver" -n "$ns" --create-namespace $pr "$@" --wait --timeout 10m >/dev/null
 }
 # shellcheck disable=SC2046
 install metrics-server metrics-server/metrics-server "$METRICS_SERVER_VERSION" kube-system $(values metrics-server)

@@ -1,6 +1,6 @@
 # ADR 0029: Run the EKS lab on the AWS landing zone (LZ mode), facts before the module
 
-Status: ACCEPTED 2026-12-05 by Jordan, D1-D5 as recommended. Nothing built yet. V1-V7 checked against AWS docs 2026-12-05, two items left for the shakedown.
+Status: ACCEPTED 2026-12-05 by Jordan, D1-D5 as recommended. Module built 2026-12-05 (local, $0, nothing applied). V1-V7 checked, two items left for the shakedown.
 
 ## Context
 
@@ -84,20 +84,33 @@ paved road is a follow-up, not part of this ADR.
 | V4 | A no-internet cluster needs endpoints for ec2, ecr.api, ecr.dkr, s3, sts, eks, eks-auth (Pod Identity), logs and elasticloadbalancing. Karpenter adds ssm and sqs, and its isolated mode loses the IAM and Price List APIs. GuardDuty's agent connects over a link-local address for new enablements (agent 1.17.3 or later, not every Region), otherwise over a `guardduty-data` endpoint tagged `GuardDutyManaged=true`, which turning off automated configuration does not delete. | EKS private-clusters, Karpenter getting started (private clusters), GuardDuty runtime-monitoring-agent-connectivity and agent-resource-clean-up | The prod VPC is not isolated. The firewall allows `.amazonaws.com` (F2), so eks-auth, sqs, aps-workspaces, IAM and pricing go through the TGW and firewall without new endpoints, and Karpenter stays out of `isolatedVPC` mode. The lab's own ssm, ssmmessages, ec2messages and S3 endpoints are dropped, because the LZ already has them and a second private-DNS endpoint for the same service in one VPC would conflict (confirm at plan). The existing `eks-predestroy.sh` sweep of the GuardDuty endpoint must run before the LZ workload destroy. |
 | V5 | Cilium ENI mode picks pod subnets by `subnet-ids` or by `subnet-tags` (every tag must match), otherwise the node's own subnet. Only the operator calls the EC2 API. | Cilium docs, ENI IPAM | The LZ node subnets are /21 in each of two AZs and tagged `Tier=node`. Karpenter `subnetSelectorTerms` and Cilium `subnetTags` select on that tag, so the lab never tags LZ-owned subnets (the LZ drift check would flag tags written from outside its root). The quarantine group's egress points at the LZ `prod-vpc-endpoints` group, looked up by name. |
 | V6 | For a private-only endpoint, EKS lists a connected network, a bastion or CloudShell's VPC environment. Session Manager port forwarding to a remote host is documented separately (`AWS-StartPortForwardingSessionToRemoteHost`, SSM Agent 3.1.1374.0 or later, plugin on the operator machine). The docs I could read don't cover TLS behaviour through the tunnel. | EKS cluster-endpoint, Systems Manager session-manager-working-with-sessions-start | One small SSM-managed instance in a prod node subnet forwards local 443 to the cluster endpoint. The control plane security group allows 443 from that instance only. The kubeconfig uses `tls-server-name` set to the real endpoint host. That last part is unproven and is the first shakedown check. |
-| V7 | The LZ README puts network, workload and delivery at about $1.16 an hour, with the workload's EKS and RDS turned on. LZ mode runs the workload root with `enable_eks=false` and `enable_rds=false` and doesn't need delivery, and the lab drops its NAT gateway. | aws-landing-zone README | Infracost both roots before the first session and record the real hourly figure here. No number is claimed until then. |
+| V7 | Infracost 2026-12-05, list prices, 730-hour month, before usage charges. Lab alone is $289/mo standalone (about $0.40/h) and $219/mo in LZ mode (about $0.30/h), since it drops the NAT gateway and its own endpoints and adds the tunnel host and mirror repositories. The LZ network root is $434/mo (Network Firewall $288, 8 endpoints $51, TGW attachment $37) and the workload root with `enable_eks=false` and `enable_rds=false` is $227/mo (15 endpoints $190, TGW attachment $37). | `make eks-cost`, `infracost scan` on copies of `network/` and `workload/` | An LZ-mode session is about $880/mo list, or $1.21 an hour, against $0.40 an hour standalone. That's roughly three times the cost, for the governed-network claim. Firewall and TGW data processing come on top, but image pulls go through the ECR and S3 endpoints, not the firewall. |
 
 ## Session order
 
 1. LZ `network`, then `workload` with `enable_eks=false` and `enable_rds=false`, applied through the LZ gated pipeline.
-2. `make lz-mirror` (ECR repos, cache rules, chart repush, image pre-warm).
-3. Lab apply with `TARGET=eks-lz`, reading LZ outputs. Then the rows run as usual.
-4. `eks-predestroy.sh` (GuardDuty endpoint, Cilium ENIs, Karpenter nodes), then lab destroy.
-5. LZ `workload`, then `network`, destroyed through the pipeline. Then `eks-verify-gone.sh` against the prod VPC.
+2. `make eks-preflight EKS_NETWORK=lz`, then `make eks-plan EKS_NETWORK=lz` and the apply.
+3. `make eks-lz-tunnel EKS_NETWORK=lz` in its own terminal, kept open for the session.
+4. `make eks-up EKS_NETWORK=lz`. It fills the mirror (`eks-lz-mirror`) before any chart installs. Then the rows run as usual.
+5. Runtime-off plan, `make eks-predestroy EKS_NETWORK=lz` (it sweeps the GuardDuty endpoint out of the LZ prod VPC), the destroy plan, then `make eks-verify-gone`.
+6. LZ `workload`, then `network`, destroyed through the pipeline.
+
+## Addendum 2026-12-05: what the build changed
+
+Building the module turned up four facts that change D2 and the open items. The decisions themselves stand.
+
+1. **The charts never cross the firewall.** Helm runs on the operator machine, and Argo CD only reads the in-cluster Git server. So nothing is pushed to ECR as an OCI chart. Only images need the mirror.
+2. **The images come from far more registries than the chart hosts.** Rendering all 16 charts with the lab's values gives 48 references across docker.io, ghcr.io, quay.io, registry.k8s.io, reg.kyverno.io, public.ecr.aws and ecr-public.aws.com, plus k6, RabbitMQ and PostgreSQL from Git and the runner. Pull-through cache would have needed Docker Hub and GHCR credentials, and its first pull is the part the docs disagree on (V2). So `make eks-lz-mirror` copies each reference into an IMMUTABLE ECR repository with `crane copy` from the operator machine, anonymously. It copies whole indexes, so digest pins still resolve, and it checks each pinned digest after the copy. There are no pull-through cache rules and no Secrets Manager secrets. Every source resolved anonymously on 2026-12-05.
+3. **One Helm post-renderer instead of 16 sets of values.** `platform/eks-lz/helm-mirror` is a Helm 4 `postrenderer/v1` plugin. It rewrites every registry host that starts a token, which covers operator flags such as `--prometheus-config-reloader=`, and it fully qualifies bare Docker Hub names. It leaves hosts inside URLs and CRD schema keys alone, and it is idempotent. It has 7 unit tests in `make test`. Images in Git get the same treatment through the generated kustomize component, and the runner reads `generated/K6_IMAGE`.
+4. **Falco needs nothing from ghcr.io.** falcoctl would download the container plugin and rules at pod start. The `falcosecurity/falco:0.45.2` image already ships `libcontainer.so` and `falco_rules.yaml`, so `platform/eks-lz/falco.yaml` turns the downloads off.
+
+Smaller changes. The switch is `EKS_NETWORK=lz` (Terraform `network_mode`), not a new `TARGET`, because the rows, evidence and runner are all keyed on `TARGET=eks`. RDS goes in the LZ data subnets, while nodes and Lambdas go in the node subnets. Karpenter selects the node subnets by ID (output `node_subnet_ids`), so the lab writes no tags on LZ resources. The LZ declarative policy allows only Amazon AL2023 and EKS AL2023 x86_64 AMIs and requires IMDSv2 and encrypted EBS, and the tunnel host and Karpenter nodes meet all of that. `make eks-lz-images` regenerates `infra/aws/lz/mirror-images.txt`, and preflight fails if it is stale.
 
 ## Open items
 
-- G1 (Envoy Gateway) pulls its chart and images from docker.io, which needs a Docker Hub token in Secrets Manager. It stays out of LZ mode in v1 unless Jordan wants to add the token.
 - `tls-server-name` through the SSM tunnel (V6) and the duplicate private-DNS endpoint conflict (V4) are confirmed at the first plan and shakedown, before any rows run.
+- G1 is no longer excluded. Envoy Gateway's images are mirrored like everything else.
+- With `enable_eks=false` and `enable_rds=false`, Infracost finds nothing hourly in the LZ `workload` root beyond its endpoints, TGW attachment and KMS key. The LZ `delivery` root isn't needed and stays down. The first real plan of `workload` should confirm both.
 
 ## Consequences
 

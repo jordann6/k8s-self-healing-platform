@@ -15,6 +15,9 @@ locals {
 }
 
 module "vpc" {
+  # Standalone only. In LZ mode the landing zone owns the network (lz.tf).
+  count = local.lz ? 0 : 1
+
   source  = "terraform-aws-modules/vpc/aws"
   version = "~> 6.6"
 
@@ -51,9 +54,11 @@ module "vpc" {
 # gateway endpoint is free and keeps image layer pulls off the NAT gateway.
 
 resource "aws_security_group" "endpoints" {
+  count = local.lz ? 0 : 1
+
   name        = "${local.name}-endpoints"
   description = "Interface endpoints: HTTPS from inside the VPC only"
-  vpc_id      = module.vpc.vpc_id
+  vpc_id      = module.vpc[0].vpc_id
 
   ingress {
     description = "HTTPS from the lab VPC"
@@ -67,23 +72,27 @@ resource "aws_security_group" "endpoints" {
 }
 
 resource "aws_vpc_endpoint" "interface" {
-  for_each = toset(["ssm", "ssmmessages", "ec2messages"])
+  # LZ mode reuses the landing zone's endpoints: a second private-DNS endpoint
+  # for the same service in one VPC would conflict (ADR-0029, V4).
+  for_each = local.lz ? toset([]) : toset(["ssm", "ssmmessages", "ec2messages"])
 
-  vpc_id              = module.vpc.vpc_id
+  vpc_id              = module.vpc[0].vpc_id
   service_name        = "com.amazonaws.${var.region}.${each.key}"
   vpc_endpoint_type   = "Interface"
-  subnet_ids          = module.vpc.private_subnets
-  security_group_ids  = [aws_security_group.endpoints.id]
+  subnet_ids          = module.vpc[0].private_subnets
+  security_group_ids  = [aws_security_group.endpoints[0].id]
   private_dns_enabled = true
 
   tags = { Name = "${local.name}-${each.key}" }
 }
 
 resource "aws_vpc_endpoint" "s3" {
-  vpc_id            = module.vpc.vpc_id
+  count = local.lz ? 0 : 1
+
+  vpc_id            = module.vpc[0].vpc_id
   service_name      = "com.amazonaws.${var.region}.s3"
   vpc_endpoint_type = "Gateway"
-  route_table_ids   = module.vpc.private_route_table_ids
+  route_table_ids   = module.vpc[0].private_route_table_ids
 
   tags = { Name = "${local.name}-s3" }
 }
@@ -99,14 +108,14 @@ resource "aws_security_group" "quarantine" {
   #checkov:skip=CKV2_AWS_5:Attached at incident time by the R2 responder, never at create time.
   name        = "${local.name}-quarantine"
   description = "R2 node quarantine: no ingress, egress only to the SSM endpoints"
-  vpc_id      = module.vpc.vpc_id
+  vpc_id      = local.vpc_id
 
   egress {
     description     = "HTTPS to the SSM interface endpoints"
     from_port       = 443
     to_port         = 443
     protocol        = "tcp"
-    security_groups = [aws_security_group.endpoints.id]
+    security_groups = [local.endpoints_sg_id]
   }
 
   tags = merge(local.lab_tag, { Name = "${local.name}-quarantine", "selfheal.lab/quarantine" = "true" })
@@ -122,7 +131,7 @@ resource "aws_security_group" "exposure" {
   #checkov:skip=CKV2_AWS_5:Attached to Karpenter-launched nodes through the EC2NodeClass selector, which checkov cannot see.
   name        = "${local.name}-exposure"
   description = "S4 drift target on workload nodes. Starts closed; the runner opens it"
-  vpc_id      = module.vpc.vpc_id
+  vpc_id      = local.vpc_id
 
   tags = merge(local.lab_tag, { Name = "${local.name}-exposure", "selfheal.lab/s4-target" = "true" })
 
