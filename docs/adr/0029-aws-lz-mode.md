@@ -119,3 +119,9 @@ Smaller changes. The switch is `EKS_NETWORK=lz` (Terraform `network_mode`), not 
 - The lab proves its rows under the same egress, SCP and detection controls as a real prod
   workload, and the README can say so honestly.
 - The standalone target keeps working unchanged.
+
+## Addendum 2026-12-05: the other two labs
+
+- **eks-network-segmentation** has an LZ mode too (its ADR-0007), with the same tunnel, mirror and post-renderer. Its ADR-0002 keeps firewalls out of the policy matrix, so in LZ mode the internet row targets `checkip.amazonaws.com` (allowlisted, no VPC endpoint), and a separate `lz-firewall` row outside the matrix records example.com denied by the firewall. The firewall is credited only when Hubble shows the flow FORWARDED.
+- **eks-attack-range** stays standalone (its ADR-0006). The LZ prod VPC has no public subnets, and the LZ WAF edge would block the attack payloads before the cluster controls the lab exists to test.
+- When labs are proven in the same session, they share the LZ layers' cost (about $0.91 an hour).
