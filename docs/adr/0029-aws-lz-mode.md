@@ -1,6 +1,6 @@
 # ADR 0029: Run the EKS lab on the AWS landing zone (LZ mode), facts before the module
 
-Status: ACCEPTED 2026-12-05 by Jordan, D1-D5 as recommended. Module built 2026-12-05 (local, $0, nothing applied). V1-V7 checked, two items left for the shakedown.
+Status: ACCEPTED 2026-12-05 by Jordan, D1-D5 as recommended. Module built 2026-12-05. Proven live 2026-12-05 and 06 (see the live session addendum), then destroyed.
 
 ## Context
 
@@ -108,7 +108,7 @@ Smaller changes. The switch is `EKS_NETWORK=lz` (Terraform `network_mode`), not 
 
 ## Open items
 
-- `tls-server-name` through the SSM tunnel (V6) and the duplicate private-DNS endpoint conflict (V4) are confirmed at the first plan and shakedown, before any rows run.
+- Closed 2026-12-05. `tls-server-name` through the SSM tunnel (V6) works, and the plan showed no duplicate private-DNS endpoint conflict (V4). See the live session addendum.
 - G1 is no longer excluded. Envoy Gateway's images are mirrored like everything else.
 - With `enable_eks=false` and `enable_rds=false`, Infracost finds nothing hourly in the LZ `workload` root beyond its endpoints, TGW attachment and KMS key. The LZ `delivery` root isn't needed and stays down. The first real plan of `workload` should confirm both.
 
@@ -125,3 +125,47 @@ Smaller changes. The switch is `EKS_NETWORK=lz` (Terraform `network_mode`), not 
 - **eks-network-segmentation** has an LZ mode too (its ADR-0007), with the same tunnel, mirror and post-renderer. Its ADR-0002 keeps firewalls out of the policy matrix, so in LZ mode the internet row targets `checkip.amazonaws.com` (allowlisted, no VPC endpoint), and a separate `lz-firewall` row outside the matrix records example.com denied by the firewall. The firewall is credited only when Hubble shows the flow FORWARDED.
 - **eks-attack-range** stays standalone (its ADR-0006). The LZ prod VPC has no public subnets, and the LZ WAF edge would block the attack payloads before the cluster controls the lab exists to test.
 - When labs are proven in the same session, they share the LZ layers' cost (about $0.91 an hour).
+
+## Addendum 2026-12-06: the live session
+
+The first live LZ session ran from 2026-12-05 evening to 2026-12-06 morning. The LZ network and workload (host profile, LZ ADR-0007) came up through the gated pipeline, the lab applied in LZ mode, and everything was destroyed afterwards. The decisions stand. These are the facts the session added.
+
+### Results
+
+| Run | Rows | Outcome |
+|-----|------|---------|
+| `eks-lz-run2` | 19 rows, every EKS row except R2 | Hardened healed A1, A2, A5, S1, S1b, S2, S3, S4, Q1, Q2, Q3, P1 and D1. A3, S5 and R1 missed, A4 was inconclusive, and N1 and O1 were not valid (finding 9). |
+| `eks-lz-rerun3` | A3, A4, S5, R1 | S5 healed (4 nodes replaced in 140s, at most 1 disrupted). A4 baseline showed impact. A4 hardened missed on the replacement-node clause only. A3 missed again. R1 hardened errored on an exec timeout. |
+| `eks-lz-r1` | R1 | PASS. Isolated in 12s, evidence in 32s, 0 errors. |
+| netseg `eks-lz-1` | all netseg rows | PASS. The metadata baseline is Allowed in LZ mode, and the `lz-firewall` row shows the flow FORWARDED by pod policy with no response, which is the firewall's proof. |
+
+Fifteen of the nineteen lab rows healed in LZ mode. N1, O1, G1, X1 and M1 have not run in LZ mode yet.
+
+### Findings
+
+1. **eks-auth is not under `.amazonaws.com`.** V4 assumed Pod Identity would reach eks-auth through the firewall allowlist. The service is `eks-auth.<region>.api.aws`, which the allowlist denies and the LZ has no endpoint for, so Karpenter had no credentials. The lab now owns `aws_vpc_endpoint.lz_eks_auth` in `infra/aws/lz.tf`. The endpoint belongs in the LZ workload endpoint list, which is a follow-up in aws-landing-zone.
+2. **Some images are invisible to a chart render.** Three got past the inventory. The DB bootstrap Job hardcoded `public.ecr.aws/.../postgres`, Envoy Gateway builds the proxy Deployment at runtime (`ENVOY_PROXY_IMAGE`, now mirrored and pinned through an EnvoyProxy patch), and the runner's own Helm upgrades (Talon on every profile switch, Cilium for N1) skipped the post-renderer. All three are fixed. The inventory should also scan `scripts/` for in-cluster images.
+3. **The LZ forensics runbook contained R2 by itself.** The R2 baseline raised GuardDuty `Backdoor:Runtime/C&CActivity.B!DNS` by design. With the lab responder off, the landing zone's standing forensics runbook (aws-incident-forensics, a Step Functions runbook in the security account fed over a cross-account EventBridge bus) moved both system nodes to the `prod-quarantine` security group and copied encrypted snapshots under the evidence key. The API server could no longer reach the kubelets, and the run died at the hardened switch. In LZ mode R2 is not a lab-only row, because the landing zone answers first, at the EC2 layer. R2 stays out of LZ runs until it is redesigned in one of two ways. The row could judge the LZ runbook as the hardened control, or the lab could get a scoped exemption from the runbook. The runbook is not turned off for the lab.
+4. **Replacing quarantined nodes needs one extra call.** After `terminate-instances`, the instances sat in `shutting-down` and the Auto Scaling group still counted them Healthy, so nothing replaced them. `aws autoscaling set-instance-health --health-status Unhealthy` started the replacements within a minute. The forensic copies were checked before the terminate.
+5. **The in-cluster Git server loses its data when its pod moves.** After the node replacement every Argo CD app showed Sync `Unknown` with "remote repository is empty". `make seed TARGET=eks` restored it. The Git server needs persistent storage, or a reseed step after any node replacement.
+6. **The SSM session can wedge.** Once, the session stayed open but every connection failed with "Connection to destination port failed", while the tunnel host itself reached the endpoint. Killing `session-manager-plugin` and restarting the tunnel fixed it. The tunnel script needs a health check (`kubectl get --raw /readyz`) that restarts a wedged session. Two labs in one session need different `LZ_TUNNEL_PORT` values, because both default to 8443.
+7. **t3.large system nodes hit the ENI pod cap.** With the EBS CSI add-on for D1, two system nodes reached 35 of 35 pods and the k6 Job could not schedule. `system_node_count` now defaults to 3 when D1 is on, and the D1 StatefulSets and backup CronJob run on Karpenter nodes. The production answer is t3.xlarge or prefix delegation, which replaces the nodes and is left for a later session.
+8. **Runner-only node labels block Karpenter.** S5 never replaced a drifted node, in two runs. A `q2-target` pod pinned to `selfheal.lab/q2`, a label only the Q2 runner sets, so Karpenter's simulation found no replacement node and blocked every drift disruption. The label is now on the workload NodePool template. S5 then healed.
+9. **Focused rows must run alone.** In a multi-row run, `run.py` only switches the root app path. The N1 Cilium WireGuard upgrade and the O1 and X1 node pins happen only when the row runs by itself (ADR-0018). So N1 hardened measured plaintext and O1 had no pinned node. This is the documented design, and the session plan was wrong to bundle them. N1, O1, X1, G1 and M1 each run with `ROWS=<row>`.
+10. **A4 depends on spare capacity.** Porting the AKS baseline co-location to EKS gives A4 a real baseline impact (80% errors). Hardened recovered with 0 errors in 15s, but the hypothesis also requires a replacement node, and Karpenter makes none when an existing node has room. Two options are open. A4 could run only after consolidation reaches the minimum node count, or the hypothesis could require a replacement node only when capacity runs out. The threshold is unchanged until Jordan decides.
+11. **A3 is slower in LZ mode.** Hardened p95 was 450 ms and 486 ms in two runs, against 300 ms, with 0 errors and replicas 3 to 8. Standalone EKS healed at 267 ms. The likely cause is new replicas starting on fresh Karpenter nodes, which pull through the ECR mirror, but that is not yet shown. It needs a measured look before the next LZ session.
+12. **R1 isolation time varies on fresh nodes.** One hardened R1 isolated at 35s. Talon labelled the pod at 1.7s, and the Cilium endpoint identity changed 33s later, on a node S5 had created 5 minutes earlier. The same 35s appears in an earlier standalone run. The rerun isolated in 12s. The quarantine-standby pod already pre-warms the identity, so the cause sits inside Cilium's CRD identity allocation on a new agent. It needs a docs-first look, and the 30s threshold is unchanged.
+13. **The LZ destroy skipped the network.** With `WORKLOAD_PROFILE=host` the delivery job is skipped, and the network job (`needs: workload`, no `if`) inherited the skip, so the hub network stayed up. aws-landing-zone PR #60 gives it the same `!cancelled()` guard as the workload job. The second destroy run removed it, and both state files are empty.
+14. **Preflight false positive.** `eks-preflight` fails with "other EKS clusters exist" when the netseg lab shares the session. The check should be scoped to the LZ workload cluster.
+15. **`make eks-up` does not run `eks-p1-images`.** P1 errored with ImagePullBackOff until the step ran by hand. It belongs in `eks-up` or in preflight.
+
+### Cost
+
+With the third system node the session ran at about $1.29 an hour, against the $1.21 estimate in V7. The LZ layers are about $0.91 of that, shared with netseg when both run.
+
+### Session order changes
+
+- After `make eks-up`, run `make eks-p1-images` until it is folded in (finding 15).
+- After any node replacement, run `make seed TARGET=eks` and confirm every app is Synced (finding 5).
+- Run the shared rows as one command without R2, then N1, O1, G1, X1 and M1 one at a time (findings 3 and 9).
+- Before the LZ workload destroy, confirm no `guardduty-data` endpoint is left in the prod VPC (V4).

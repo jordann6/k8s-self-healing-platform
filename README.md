@@ -21,7 +21,12 @@ module ran the eight in-cluster rows and healed five; A3, A5 and R1 missed by
 that is 50 hardened rows, 45 healed, three missed, one inconclusive, one
 blocked. An integrated adversarial proof on one cluster
 ([ADR-0024](docs/adr/0024-integrated-adversarial-proof.md), designed, not
-built) comes next.
+built) comes next. Phase 6 then moved the EKS module onto the
+[AWS landing zone](https://github.com/jordann6/aws-landing-zone): a private
+cluster in the landing zone's prod VPC, egress only through its transit
+gateway and Network Firewall, every image from an ECR mirror. 15 of the 19
+EKS rows healed there, and the landing zone's own forensics runbook contained
+the R2 threat before the lab's responder was switched on.
 
 ![Self-healing platform on EKS](docs/architecture.png)
 
@@ -192,7 +197,9 @@ G1 and X1 have their own kind clusters. `make g1-up` then
 is `make m1-up` then `make demo ROWS=M1`. On the clouds G1 and X1
 run with `TARGET=eks` or `TARGET=aks`, and M1 with `TARGET=eks`, `aks` or
 `gke`, inside a paid session. GKE runs the
-in-cluster rows with `TARGET=gke`.
+in-cluster rows with `TARGET=gke`. `EKS_NETWORK=lz` puts the EKS module in the
+AWS landing zone's prod VPC instead of its own
+([ADR-0029](docs/adr/0029-aws-lz-mode.md)).
 
 Needs docker (about 4 GB free for the cluster), kind, kubectl, helm, cilium,
 hubble, jq, openssl 3.4+ and python3. The lab uses its own kubeconfig
@@ -339,7 +346,91 @@ failed in the 56s before the node was marked NotReady (reported, not judged,
 as on AKS), and GKE's managed instance group started the VM again by itself
 at 134s, after the replicas had moved.
 
+## Phase 6 result (EKS on the AWS landing zone)
+
+One live session on 2026-12-05 and 06, then destroyed. The landing zone's
+network and workload layers came up through its reviewer-gated pipeline, and
+the lab landed in the prod VPC, which has no NAT and no internet gateway. The
+cluster endpoint is private and reached through an SSM port forward, and the
+firewall allows only `.amazonaws.com`, so all 49 images were copied into an
+immutable ECR mirror first and a Helm post-renderer points every chart at it
+([ADR-0029](docs/adr/0029-aws-lz-mode.md)). 53 pods ran with zero upstream
+pulls. Reference evidence: `evidence/eks-lz-run2`, `eks-lz-rerun3` and
+`eks-lz-r1`. No threshold was changed.
+
+![EKS lab in landing zone mode](docs/architecture-lz.png)
+
+*The EKS module in landing zone mode. Green is the operator path (images
+copied into the ECR mirror ahead of time, the API reached through Session
+Manager), grey is egress through the landing zone's transit gateway and
+Network Firewall, red is the landing zone's forensics runbook in the security
+account, which quarantined both system nodes when the R2 baseline raised a
+GuardDuty runtime finding. Source: `docs/diagram_lz.py`.*
+
+| Row | Hardened result in LZ mode | Run |
+|---|---|---|
+| A1 | healed: 0.00% errors after detection, hung pod serving again at 37s | eks-lz-run2 |
+| A2 | healed: canary aborted at 68s, only v1 after, 0.00% | eks-lz-run2 |
+| A3 | **miss**: sustained-spike p95 **450.4 ms** and **486.0 ms** in two runs (bar 300), 0.00% errors, replicas 3 to 8 | eks-lz-run2, eks-lz-rerun3 |
+| A4 | **miss**: 0.00% errors and every replica serving at 15s, but no replacement node, because a spare node had room | eks-lz-rerun3 |
+| A5 | healed: OOMKilled at 9s, serving at 13s, paged at 16s, 0.39% errors | eks-lz-run2 |
+| S1 | healed: 0 failed of 456, pods on the new key at 21s | eks-lz-run2 |
+| S1b | healed: 0 failed of 105 queries, 0 dropped connections, 2 rotations | eks-lz-run2 |
+| S2 | healed: 0 TLS errors of 176, new certificate served at 72s | eks-lz-run2 |
+| S3 | healed: policy restored at 3s, hand edit reverted at 3s | eks-lz-run2 |
+| S4 | healed: open rule revoked at 117s by the SSM remediation | eks-lz-run2 |
+| S5 | healed: 0 failed of 5240, 4 nodes replaced in 140s, at most 1 disrupted | eks-lz-rerun3 |
+| R1 | healed: detected at 1s, isolated at 12s, evidence at 32s, 0.00% errors | eks-lz-r1 |
+| Q1 | healed: 240 of 240 done, 0 duplicates, scaled 0 to 5 to 0, drained at 37s | eks-lz-run2 |
+| Q2 | healed: metric failure seen at 16s, fallback at 41s, outage p95 149.2 ms | eks-lz-run2 |
+| Q3 | healed: bounded VPA recommendation at 5s, requests and pod unchanged | eks-lz-run2 |
+| P1 | healed: signed image ran at its digest; unsigned, invalid, untrusted, tag-only and verifier-outage denied | eks-lz-run2 |
+| D1 | healed: 100 exact rows restored in 44s, truncated archive rejected atomically | eks-lz-run2 |
+
+R2 did not run hardened in LZ mode. Its baseline sets off a GuardDuty
+runtime finding by design, and the landing zone answers first, at the EC2
+layer, by quarantining the node. That is the landing zone's control working,
+so the row stays out of LZ runs until it either judges the landing zone's
+runbook or gets a scoped exemption. N1, O1, G1, X1 and M1 have not run in LZ
+mode yet. A3 and A4 are open (ADR-0029 findings 10 and 11).
+
 ## What broke (and what it taught)
+
+### In the AWS landing zone (phase 6)
+
+- **Pod Identity's endpoint is not under `.amazonaws.com`.** The design
+  assumed every AWS API would pass the firewall allowlist. Pod Identity calls
+  `eks-auth.<region>.api.aws`, which the firewall denies and the landing zone
+  had no endpoint for, so Karpenter started with no credentials. The lab now
+  owns that VPC endpoint.
+- **Some images never appear in a chart render.** A DB bootstrap Job with a
+  hardcoded image, the Envoy proxy that Envoy Gateway builds at runtime, and
+  the runner's own Helm upgrades all bypassed the mirror and hit the
+  firewall. Each is now mirrored or routed through the post-renderer.
+- **The landing zone contained the lab before the lab could.** The R2
+  baseline's GuardDuty finding reached the landing zone's forensics runbook,
+  which moved both system nodes onto its quarantine security group and copied
+  encrypted snapshots. The API server lost the kubelets and the run stopped.
+  The nodes were replaced from the managed node group, which needed the
+  Auto Scaling group told the old instances were unhealthy.
+- **The in-cluster Git server lost its repository when its pod moved.**
+  Every Argo CD app went to Sync Unknown until the repository was seeded
+  again.
+- **A label only the runner set blocked Karpenter.** S5 never replaced a
+  drifted node. A Q2 pod required a node label that only the Q2 runner
+  applied, so Karpenter's simulation found nowhere to move it and held every
+  drift replacement. The label is now on the NodePool template, and S5 healed.
+- **t3.large system nodes ran out of pod slots.** The EBS CSI add-on for D1
+  pushed two system nodes to their 35-pod ENI limit, so load-test Jobs could
+  not schedule. D1 now adds a third system node and runs its databases on
+  Karpenter nodes.
+- **Some rows only mean something alone.** N1's WireGuard switch and O1's
+  node pin run only when the row runs by itself, so bundling them into the
+  full run measured nothing. They run one at a time.
+- **The landing zone's destroy skipped its own network.** With the workload
+  on its host profile, a skipped delivery job made GitHub skip the network
+  job too, leaving the firewall up. A one-line guard in the landing zone's
+  workflow fixed it, and the second run removed the network.
 
 ### On GCP (phase 5)
 
@@ -593,6 +684,10 @@ at 134s, after the replicas had moved.
   Authorization off, because a key ring can never be deleted and the lab pulls
   upstream images nobody here signs. Production turns both on, as the GCP
   landing zone's paved road does.
+- **Mirror every image and keep egress an allowlist.** Phase 6 runs with no
+  internet route and a firewall that allows only AWS domains. Production
+  keeps that shape, with the mirror filled by a pipeline that scans and signs
+  each image on the way in, instead of an operator's machine.
 - **Evidence goes to an account the cluster cannot touch.** The labs write
   to a bucket or container in the lab; production writes to a separate
   security account or subscription with object lock or immutability.
