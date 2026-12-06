@@ -180,3 +180,23 @@ resource "aws_instance" "tunnel" {
     ignore_changes = [ami]
   }
 }
+
+# --- EKS Pod Identity -------------------------------------------------------------
+# The pod identity agent fetches credentials from EKS Auth at
+# eks-auth.<region>.api.aws. The LZ prod VPC has no endpoint for it, and the
+# firewall allowlist only passes .amazonaws.com, so every Pod Identity
+# association (Karpenter, External Secrets, Prometheus, Grafana) fails without
+# this one. Found on the first live LZ session; the LZ endpoint list should
+# carry it eventually, and then this goes away.
+resource "aws_vpc_endpoint" "lz_eks_auth" {
+  count = local.lz ? 1 : 0
+
+  vpc_id              = local.vpc_id
+  service_name        = "com.amazonaws.${var.region}.eks-auth"
+  vpc_endpoint_type   = "Interface"
+  subnet_ids          = local.private_subnet_ids
+  security_group_ids  = [local.endpoints_sg_id]
+  private_dns_enabled = true
+
+  tags = merge(local.tags, { Name = "${local.name}-eks-auth" })
+}
